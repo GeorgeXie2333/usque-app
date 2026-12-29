@@ -292,9 +292,18 @@ pub(crate) fn is_fastly_udp_port(port: u16) -> bool {
     matches!(port, 80 | 443 | 3478 | 8080 | 8443 | 49152..=65534)
 }
 
+pub(super) enum OpenError {
+    AlreadyTaken,
+    Failed(DialError),
+}
+
 impl Candidate {
     pub(super) fn revoked(&self) -> CancellationToken {
         self.session.revoked.clone()
+    }
+
+    pub(super) fn is_taken(&self) -> bool {
+        self.taken.load(Ordering::Acquire)
     }
 
     pub(super) fn permits(&self, peer: SocketAddr) -> bool {
@@ -312,20 +321,23 @@ impl Candidate {
         &self,
         peer: SocketAddr,
         protector: Option<&Arc<dyn SocketProtector>>,
-    ) -> Result<Box<ConnectUdp>, DialError> {
-        if !self.permits(peer) || self.taken.swap(true, Ordering::AcqRel) {
-            return Err(DialError::InvalidTarget);
+    ) -> Result<Box<ConnectUdp>, OpenError> {
+        if !self.permits(peer) {
+            return Err(OpenError::Failed(DialError::InvalidTarget));
+        }
+        if self.taken.swap(true, Ordering::AcqRel) {
+            return Err(OpenError::AlreadyTaken);
         }
         // Keep the TLS/H2 future out of the recursive Smart/endpoint race type.
         let association: std::pin::Pin<Box<dyn Future<Output = _> + Send + '_>> =
             Box::pin(self.associate(peer, protector));
         tokio::select! {
             biased;
-            _ = self.session.revoked.cancelled() => Err(DialError::Closed),
-            _ = tokio::time::sleep_until(self.session.expires) => Err(DialError::Closed),
+            _ = self.session.revoked.cancelled() => Err(OpenError::Failed(DialError::Closed)),
+            _ = tokio::time::sleep_until(self.session.expires) => Err(OpenError::Failed(DialError::Closed)),
             result = association => result.map(Box::new).map_err(|err| {
                 tracing::warn!(reason = %err, "firefox region helper association failed");
-                DialError::Closed
+                OpenError::Failed(DialError::Closed)
             }),
         }
     }

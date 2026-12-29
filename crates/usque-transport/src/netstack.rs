@@ -2096,7 +2096,11 @@ async fn connect_automatic_policy(
     let candidate_identity = identity.clone();
     let candidate_protector = protector.clone();
     let telemetry = telemetry.clone();
-    crate::endpoint_race::race_automatic(
+    let h3_timeout = match identity.region.as_deref() {
+        Some(crate::exit_region::RegionRoute::Relay(setup)) => setup.h3_candidate_timeout(),
+        _ => Duration::from_secs(8),
+    };
+    crate::endpoint_race::race_automatic_with_h3_timeout(
         profile.clone(),
         pool,
         protector,
@@ -2104,6 +2108,7 @@ async fn connect_automatic_policy(
             .region_race
             .then(|| telemetry.startup_cancellation()),
         telemetry.candidate_slots.clone(),
+        h3_timeout,
         move |transport, endpoint: std::net::SocketAddr, cancellation| {
             let profile = candidate_profile.clone();
             let identity = candidate_identity.clone();

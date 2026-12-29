@@ -82,9 +82,21 @@ impl Setup {
         Some(country)
     }
 
+    pub(crate) fn is_single_pass(&self) -> bool {
+        matches!(self.helper, Helper::Firefox(_))
+    }
+
+    pub(crate) fn h3_candidate_timeout(&self) -> Duration {
+        match &self.helper {
+            // Guardian ProxyPass + Fastly H2 relay open (20s) plus relayed QUIC/H3 startup (12s).
+            Helper::Firefox(_) => Duration::from_secs(32),
+            Helper::Tunnel(..) | Helper::Socks(_) => Duration::from_secs(8),
+        }
+    }
+
     pub(crate) fn permits(&self, peer: SocketAddr) -> bool {
         if let Helper::Firefox(candidate) = &self.helper {
-            return candidate.permits(peer);
+            return candidate.permits(peer) && !candidate.is_taken();
         }
         let Helper::Tunnel(network, allowed) = &self.helper else {
             return true;
@@ -115,11 +127,22 @@ impl Setup {
             Helper::Tunnel(..) | Helper::Socks(_) => Duration::from_secs(8),
         };
         let deadline = Instant::now() + timeout_budget;
+        let single_pass = self.is_single_pass();
+        enum OpenOutcome {
+            Ready(Arc<Relay>),
+            AlreadyTaken,
+        }
         let work = async {
             let channel = match &self.helper {
-                Helper::Firefox(candidate) => {
-                    Channel::ConnectUdp(candidate.open(peer, Some(protector)).await?)
-                }
+                Helper::Firefox(candidate) => match candidate.open(peer, Some(protector)).await {
+                    Ok(stream) => Channel::ConnectUdp(stream),
+                    Err(firefox::OpenError::AlreadyTaken) => {
+                        return Ok(OpenOutcome::AlreadyTaken);
+                    }
+                    Err(firefox::OpenError::Failed(err)) => {
+                        return Err(err);
+                    }
+                },
                 Helper::Tunnel(net, _) => {
                     if !self.permits(peer) {
                         return Err(DialError::InvalidTarget);
@@ -139,19 +162,30 @@ impl Setup {
                     Channel::Udp(udp, Some(Mutex::new(control)))
                 }
             };
-            Ok::<_, DialError>(Arc::new(Relay {
+            Ok::<_, DialError>(OpenOutcome::Ready(Arc::new(Relay {
                 peer,
+                single_pass,
                 channel: RwLock::new(Some(channel)),
                 observation: self.observation.clone(),
                 switching: CancellationToken::new(),
                 switched: CancellationToken::new(),
-            }))
+            })))
         };
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(TransportError::TunnelClosed),
-            result = tokio::time::timeout_at(deadline, work) =>
-                result.ok().and_then(Result::ok).ok_or_else(|| RegionError::HelperUnavailable.into()),
+            result = tokio::time::timeout_at(deadline, work) => match result {
+                Ok(Ok(OpenOutcome::Ready(relay))) => Ok(relay),
+                Ok(Ok(OpenOutcome::AlreadyTaken)) => {
+                    let family = if peer.is_ipv6() {
+                        AddressFamily::Ipv6
+                    } else {
+                        AddressFamily::Ipv4
+                    };
+                    Err(TransportError::EndpointFamilyUnavailable(family))
+                }
+                _ => Err(RegionError::HelperUnavailable.into()),
+            },
         }
     }
 }
@@ -203,6 +237,7 @@ impl Channel {
 
 pub(crate) struct Relay {
     pub(crate) peer: SocketAddr,
+    single_pass: bool,
     channel: RwLock<Option<Channel>>,
     observation: Option<Arc<ManualObservation>>,
     switching: CancellationToken,
@@ -210,6 +245,10 @@ pub(crate) struct Relay {
 }
 
 impl Relay {
+    pub(crate) fn is_single_pass(&self) -> bool {
+        self.single_pass
+    }
+
     pub(crate) fn switched(&self) -> bool {
         self.switched.is_cancelled()
     }

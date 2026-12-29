@@ -1238,3 +1238,201 @@ async fn guardian_pass_uses_socket_protector_and_tolerates_non_integer_expires_a
     assert_eq!(quota.remaining_bytes, Some(1_048_576));
     assert!(protector_impl.0.load(Ordering::Relaxed) >= 1);
 }
+
+#[tokio::test]
+async fn guardian_pass_resolves_hostname_via_socket_protector_dns() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use http_body_util::Full;
+    use hyper_util::rt::TokioIo;
+    use std::sync::atomic::AtomicUsize;
+
+    struct DirectDnsProtector {
+        target_port: u16,
+        resolved: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl SocketProtector for DirectDnsProtector {
+        fn protect(&self, _socket: crate::SocketHandle) -> Result<(), String> {
+            Ok(())
+        }
+        fn tun_direct_available(&self) -> bool {
+            true
+        }
+        async fn resolve_direct(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+            assert_eq!(host, "guardian.test");
+            assert_eq!(port, self.target_port);
+            self.resolved.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))])
+        }
+    }
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (server_tls, client_tls) =
+        crate::encrypted_dns::tests::test_certificates(DirectDnsMode::Doh, "guardian.test", false);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let jwt = format!(
+        "{}.{}.sig",
+        URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256"}"#),
+        URL_SAFE_NO_PAD.encode(format!(r#"{{"iat":{now},"exp":{}}}"#, now + 600)),
+    );
+    let jwt_for_server = jwt.clone();
+    let _server = AbortOnDropHandle::new(tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let tls = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls))
+            .accept(stream)
+            .await
+            .unwrap();
+        let service =
+            hyper::service::service_fn(move |_req: http::Request<hyper::body::Incoming>| {
+                let token = jwt_for_server.clone();
+                async move {
+                    let body = serde_json::json!({ "token": token });
+                    Ok::<_, std::convert::Infallible>(
+                        http::Response::builder()
+                            .status(200)
+                            .header("x-quota-remaining", "2097152")
+                            .body(Full::new(Bytes::from(serde_json::to_vec(&body).unwrap())))
+                            .unwrap(),
+                    )
+                }
+            });
+        let _ = hyper::server::conn::http1::Builder::new()
+            .keep_alive(false)
+            .serve_connection(TokioIo::new(tls), service)
+            .await;
+    }));
+
+    let base = format!("https://guardian.test:{}", addr.port());
+    let endpoints = mozilla::Endpoints {
+        fxa_auth_base: base.clone(),
+        fxa_oauth_token: base.clone(),
+        guardian_base: base.clone(),
+        server_list: base.clone(),
+        product_details: base,
+    };
+    let client = mozilla::MozillaClient::with_test_config(
+        endpoints,
+        Arc::new(client_tls.clone()),
+        Arc::new(client_tls),
+    );
+    let protector_impl = Arc::new(DirectDnsProtector {
+        target_port: addr.port(),
+        resolved: AtomicUsize::new(0),
+    });
+    let protector: Arc<dyn SocketProtector> = protector_impl.clone();
+    let (pass, _) = client
+        .guardian_issue_pass_protected("fxa-access-token", Some(&protector))
+        .await
+        .expect("hostname must resolve through SocketProtector direct DNS");
+    assert_eq!(pass.token.as_str(), jwt);
+    assert_eq!(protector_impl.resolved.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn staggered_automatic_siblings_do_not_abort_inflight_firefox_single_pass() {
+    use crate::TransportError;
+    use std::sync::atomic::AtomicUsize;
+
+    struct Connected;
+    #[async_trait::async_trait]
+    impl crate::endpoint_race::RaceConnection for Connected {
+        async fn shutdown(self) {}
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
+    let mut p = profile((Ipv4Addr::LOCALHOST, 443).into());
+    p.endpoint.selection = EndpointSelection::Automatic;
+    p.ip_policy = IpPolicy::Ipv4Only;
+    let calls = Arc::new(Calls::default());
+    let mut guardian = Guardian::new(&calls);
+    guardian.fault = Fault::PendingPass;
+    let ready = enroll(guardian, &p, CancellationToken::new())
+        .await
+        .unwrap();
+    let candidate = candidates(&ready, &p).remove(0);
+    let setup = Arc::new(crate::exit_region::relay::Setup::new(
+        crate::exit_region::relay::Helper::Firefox(candidate),
+        false,
+    ));
+    assert!(setup.is_single_pass());
+    assert!(setup.h3_candidate_timeout() >= Duration::from_secs(28));
+
+    let protector = crate::socket::noop_socket_protector();
+    let started = Arc::new(AtomicUsize::new(0));
+    let skipped = Arc::new(AtomicUsize::new(0));
+    let already_taken_seen = Arc::new(AtomicUsize::new(0));
+    let setup_for_race = setup.clone();
+    let protector_for_race = protector.clone();
+    let started_for_race = started.clone();
+    let skipped_for_race = skipped.clone();
+    let already_taken_for_race = already_taken_seen.clone();
+    let result = crate::endpoint_race::race_automatic_with_h3_timeout(
+        p,
+        usque_core::EndpointPool::Free,
+        protector,
+        Some(CancellationToken::new()),
+        Arc::new(tokio::sync::Semaphore::new(
+            usque_core::recovery::AUTOMATIC_CANDIDATE_LIMIT,
+        )),
+        setup.h3_candidate_timeout(),
+        move |_transport, endpoint, cancel| {
+            let setup = setup_for_race.clone();
+            let protector = protector_for_race.clone();
+            let started = started_for_race.clone();
+            let skipped = skipped_for_race.clone();
+            let already_taken_seen = already_taken_for_race.clone();
+            async move {
+                let index = started.fetch_add(1, Ordering::SeqCst);
+                if index == 0 {
+                    assert!(setup.permits(endpoint));
+                    // Poll Setup::open so the single pass is claimed (taken = true)
+                    // and held in-flight for 10s — past both the 1s sibling stagger
+                    // and the legacy 8s H3 candidate timeout.
+                    let open = setup.open(endpoint, &protector, &cancel);
+                    tokio::pin!(open);
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(TransportError::TunnelClosed),
+                        outcome = &mut open => panic!("PendingPass should remain in flight (ok={})", outcome.is_ok()),
+                        _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                    }
+                    Ok(Connected)
+                } else if index == 1 {
+                    // Simulate a sibling that raced past permits() before open():
+                    // Setup::open must return non-stopping EndpointFamilyUnavailable,
+                    // never RegionError::HelperUnavailable.
+                    assert!(!setup.permits(endpoint));
+                    let Err(err) = setup.open(endpoint, &protector, &cancel).await else {
+                        panic!("second Firefox sibling must not open a second relay");
+                    };
+                    assert!(matches!(
+                        err,
+                        TransportError::EndpointFamilyUnavailable(usque_core::AddressFamily::Ipv4)
+                    ));
+                    already_taken_seen.fetch_add(1, Ordering::SeqCst);
+                    Err(err)
+                } else {
+                    assert!(!setup.permits(endpoint));
+                    skipped.fetch_add(1, Ordering::SeqCst);
+                    Err(TransportError::EndpointFamilyUnavailable(
+                        usque_core::AddressFamily::Ipv4,
+                    ))
+                }
+            }
+        },
+    )
+    .await;
+    assert!(
+        result.is_ok(),
+        "first Firefox candidate must not be aborted"
+    );
+    assert_eq!(already_taken_seen.load(Ordering::SeqCst), 1);
+    assert!(skipped.load(Ordering::SeqCst) >= 1);
+    assert_eq!(calls.issue.load(Ordering::Relaxed), 1);
+}

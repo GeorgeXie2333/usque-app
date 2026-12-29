@@ -490,8 +490,15 @@ pub(crate) async fn connect_h3_with_cancellation(
         Err(TransportError::Http3ProtocolViolation(_)) => {
             // The Go oracle retries this specific Cloudflare interoperability
             // failure once. All other failures preserve normal fallback rules.
+            // A single-pass Firefox relay cannot mint a second ProxyPass.
             if cancellation.is_cancelled() {
                 return Err(TransportError::TunnelClosed);
+            }
+            if matches!(
+                identity.region.as_deref(),
+                Some(crate::exit_region::RegionRoute::Relay(setup)) if setup.is_single_pass()
+            ) {
+                return Err(crate::exit_region::RegionError::HelperUnavailable.into());
             }
             connect_h3_once(
                 endpoint,
@@ -706,13 +713,19 @@ async fn connect_h3_application(
         actor_cancellation.clone(),
     )));
 
+    let single_pass_relay = relay.as_ref().is_some_and(|r| r.is_single_pass());
+    let startup_timeout = if single_pass_relay {
+        Duration::from_secs(12)
+    } else {
+        CONNECT_TIMEOUT
+    };
     let startup = tokio::select! {
         biased;
         _ = cancellation.cancelled() => {
             let _ = task.await;
             return Err(TransportError::TunnelClosed);
         }
-        result = timeout(CONNECT_TIMEOUT, startup_rx) => result,
+        result = timeout(startup_timeout, startup_rx) => result,
     };
     match startup {
         Ok(Ok(())) => Ok(H3Tunnel {
@@ -742,13 +755,29 @@ async fn connect_h3_application(
             let result = task
                 .await
                 .map_err(|error| TransportError::Http3(format!("driver task failed: {error}")))?;
-            Err(startup_error(result, pin_state.rejected()))
+            let error = startup_error(result, pin_state.rejected());
+            if single_pass_relay
+                && !matches!(
+                    error,
+                    TransportError::EndpointPinMismatch
+                        | TransportError::Http3ConnectRejected(401 | 403)
+                        | TransportError::SocketProtection(_)
+                        | TransportError::UnderlyingNetworkChanged
+                        | TransportError::TunnelClosed
+                        | TransportError::ExitRegion(_)
+                )
+            {
+                return Err(crate::exit_region::RegionError::HelperUnavailable.into());
+            }
+            Err(error)
         }
         Err(_) => {
             actor_cancellation.cancel();
             let _ = task.await;
             if pin_state.rejected() {
                 Err(TransportError::EndpointPinMismatch)
+            } else if single_pass_relay {
+                Err(crate::exit_region::RegionError::HelperUnavailable.into())
             } else {
                 Err(TransportError::EndpointTimeout(endpoint))
             }

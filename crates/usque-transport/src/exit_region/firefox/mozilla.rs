@@ -179,15 +179,63 @@ impl MozillaClient {
             .unwrap_or_else(|_| DEFAULT_FIREFOX_VERSION.to_owned())
     }
 
+    async fn resolve_host(
+        host: &str,
+        port: u16,
+        protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<Vec<SocketAddr>, ApiError> {
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            return Ok(vec![SocketAddr::new(ip, port)]);
+        }
+        if let Some(prot) = protector {
+            #[cfg(target_os = "android")]
+            {
+                let prot = Arc::clone(prot);
+                let h = host.to_owned();
+                let res = tokio::task::spawn_blocking(move || prot.resolve(&h, port))
+                    .await
+                    .map_err(|_| ApiError::Network)?;
+                return res.map_err(|_| {
+                    tracing::warn!(
+                        stage = "dns_lookup_android",
+                        "firefox underlying network dns failed"
+                    );
+                    ApiError::Network
+                });
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                match prot.resolve_direct(host, port).await {
+                    Ok(addrs) if !addrs.is_empty() => return Ok(addrs),
+                    Ok(_) | Err(_) if prot.tun_direct_available() => {
+                        tracing::warn!(
+                            stage = "dns_lookup_direct",
+                            "firefox physical network dns failed"
+                        );
+                        return Err(ApiError::Network);
+                    }
+                    Ok(_) | Err(_) => {}
+                }
+            }
+        }
+        tokio::net::lookup_host((host, port))
+            .await
+            .map(|iter| iter.collect())
+            .map_err(|err| {
+                tracing::warn!(stage = "dns_lookup", kind = ?err.kind(), "firefox tcp dns failed");
+                ApiError::Network
+            })
+    }
+
     async fn connect_tcp(
         &self,
         host: &str,
         port: u16,
         protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<TcpStream, ApiError> {
-        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-            .await
-            .map_err(|_| ApiError::Network)?
+        let resolved: Vec<SocketAddr> = Self::resolve_host(host, port, protector)
+            .await?
+            .into_iter()
             .filter(|addr| {
                 #[cfg(test)]
                 {
@@ -251,6 +299,10 @@ impl MozillaClient {
                 return Ok(stream);
             }
         }
+        tracing::warn!(
+            stage = "tcp_connect",
+            "firefox tcp connect failed for all addrs"
+        );
         Err(ApiError::Network)
     }
 
@@ -302,7 +354,10 @@ impl MozillaClient {
             let tls = TlsConnector::from(self.tls_http1.clone())
                 .connect(server_name, tcp)
                 .await
-                .map_err(|_| ApiError::Network)?;
+                .map_err(|err| {
+                    tracing::warn!(stage = "http1_tls", kind = ?err.kind(), "firefox http1 tls failed");
+                    ApiError::Network
+                })?;
             let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
                 .max_buf_size(64 * 1024)
                 .handshake(TokioIo::new(tls))
@@ -1080,18 +1135,58 @@ impl MozillaClient {
                 }
                 Ok(quota)
             }
-            StatusCode::UNAUTHORIZED => Err(ApiError::TokenInvalid),
-            StatusCode::FORBIDDEN => Err(ApiError::NotEntitled),
+            StatusCode::UNAUTHORIZED => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 401,
+                    "firefox guardian pass unauthorized"
+                );
+                Err(ApiError::TokenInvalid)
+            }
+            StatusCode::FORBIDDEN => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 403,
+                    "firefox guardian pass forbidden"
+                );
+                Err(ApiError::NotEntitled)
+            }
             StatusCode::TOO_MANY_REQUESTS => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 429,
+                    "firefox guardian pass rate limited"
+                );
                 if !quota.unlimited && quota.remaining_bytes == Some(0) {
                     Err(ApiError::QuotaExhausted)
                 } else {
                     Err(ApiError::RateLimited)
                 }
             }
-            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => Err(ApiError::RegionUnavailable),
-            StatusCode::NOT_ACCEPTABLE => Err(ApiError::Blocked406),
-            _ => Err(ApiError::Network),
+            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 451,
+                    "firefox guardian pass 451"
+                );
+                Err(ApiError::RegionUnavailable)
+            }
+            StatusCode::NOT_ACCEPTABLE => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 406,
+                    "firefox guardian pass 406"
+                );
+                Err(ApiError::Blocked406)
+            }
+            other => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = other.as_u16(),
+                    "firefox guardian pass unexpected status"
+                );
+                Err(ApiError::Network)
+            }
         }
     }
 
@@ -1122,9 +1217,18 @@ impl MozillaClient {
                     #[serde(default)]
                     expires_at: Option<serde_json::Value>,
                 }
-                let parsed: PassBody =
-                    serde_json::from_slice(&body).map_err(|_| ApiError::Protocol)?;
+                let parsed: PassBody = serde_json::from_slice(&body).map_err(|_| {
+                    tracing::warn!(
+                        stage = "guardian_pass_json",
+                        "firefox guardian pass json invalid"
+                    );
+                    ApiError::Protocol
+                })?;
                 if !valid_token(&parsed.token) || parsed.token == access_token {
+                    tracing::warn!(
+                        stage = "guardian_pass_token",
+                        "firefox guardian pass token invalid"
+                    );
                     return Err(ApiError::Protocol);
                 }
                 let lifetime = fxa::parse_proxy_pass_lifetime(&parsed.token, received_unix)
@@ -1138,7 +1242,13 @@ impl MozillaClient {
                                 (rem > 0).then(|| Duration::from_secs(rem as u64))
                             })
                     })
-                    .ok_or(ApiError::Protocol)?;
+                    .ok_or_else(|| {
+                        tracing::warn!(
+                            stage = "guardian_pass_jwt",
+                            "firefox guardian pass lifetime invalid"
+                        );
+                        ApiError::Protocol
+                    })?;
                 let expires = received_at
                     .checked_add(lifetime)
                     .ok_or(ApiError::Protocol)?;
@@ -1150,18 +1260,58 @@ impl MozillaClient {
                     quota,
                 ))
             }
-            StatusCode::UNAUTHORIZED => Err(ApiError::TokenInvalid),
-            StatusCode::FORBIDDEN => Err(ApiError::NotEntitled),
+            StatusCode::UNAUTHORIZED => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 401,
+                    "firefox guardian pass unauthorized"
+                );
+                Err(ApiError::TokenInvalid)
+            }
+            StatusCode::FORBIDDEN => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 403,
+                    "firefox guardian pass forbidden"
+                );
+                Err(ApiError::NotEntitled)
+            }
             StatusCode::TOO_MANY_REQUESTS => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 429,
+                    "firefox guardian pass rate limited"
+                );
                 if !quota.unlimited && quota.remaining_bytes == Some(0) {
                     Err(ApiError::QuotaExhausted)
                 } else {
                     Err(ApiError::RateLimited)
                 }
             }
-            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => Err(ApiError::RegionUnavailable),
-            StatusCode::NOT_ACCEPTABLE => Err(ApiError::Blocked406),
-            _ => Err(ApiError::Network),
+            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 451,
+                    "firefox guardian pass 451"
+                );
+                Err(ApiError::RegionUnavailable)
+            }
+            StatusCode::NOT_ACCEPTABLE => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = 406,
+                    "firefox guardian pass 406"
+                );
+                Err(ApiError::Blocked406)
+            }
+            other => {
+                tracing::warn!(
+                    stage = "guardian_pass",
+                    status = other.as_u16(),
+                    "firefox guardian pass unexpected status"
+                );
+                Err(ApiError::Network)
+            }
         }
     }
 
@@ -1181,7 +1331,10 @@ impl MozillaClient {
         let stream = TlsConnector::from(self.tls_h2.clone())
             .connect(server_name, tcp)
             .await
-            .map_err(|_| Error::Proxy)?;
+            .map_err(|err| {
+                tracing::warn!(stage = "relay_tls", kind = ?err.kind(), "firefox relay tls handshake failed");
+                Error::Proxy
+            })?;
         Ok(Relay {
             authority: node.authority.clone(),
             stream,

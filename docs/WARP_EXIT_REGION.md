@@ -5,10 +5,14 @@
 A WARP exit region keeps the connection on Cloudflare WARP and changes only the
 country it exits in. It is not a chain proxy:
 
-1. A temporary server (built-in IPv6, Proton VPN or VPN Gate) opens the WARP
-   connection, so Cloudflare assigns an exit in that country. Proton VPN and
-   VPN Gate servers are reached through a private WARP (MASQUE) connection
-   unless **Connect directly to this server** is on.
+1. A temporary server (built-in IPv6, Proton VPN, VPN Gate or Firefox IP
+   Protection) opens the WARP connection, so Cloudflare assigns an exit in that
+   country. Proton VPN and VPN Gate servers are reached through a private WARP
+   (MASQUE) connection unless **Connect directly to this server** is on.
+   Firefox IP Protection reaches Mozilla's Fastly `CONNECT-UDP` relay directly
+   over the physical network (protected sockets and physical-network DNS during
+   VPN startup), so Fastly can see your IP and the WARP endpoint during setup
+   but never carries your application traffic.
 2. The same WARP connection then moves back to your network and talks to
    Cloudflare's official endpoint directly.
 3. The temporary server is disconnected and WARP starts carrying traffic. Usque
@@ -33,10 +37,12 @@ not where traffic goes.
 
 1. On **Home**, select the exit location under the connection status, or open
    **Proxy → WARP exit region**. If prompted, set up a [Proton VPN](PROTON_VPN.md)
-   account or choose **Download server list** for [VPN Gate](VPN_GATE.md). Connecting
-   to ordinary WARP first can help if registration or the download is blocked.
-   One ready source is enough. A local Proton server list or a verified public
-   VPN Gate server lets you skip setup. An IPv6 preset alone cannot complete it.
+   account, sign in to **Firefox IP Protection**, or choose **Download server list**
+   for [VPN Gate](VPN_GATE.md). Connecting to ordinary WARP first can help if
+   registration or the download is blocked. One ready source is enough. A local
+   Proton server list, a signed-in Firefox IP Protection source, or a verified
+   public VPN Gate server lets you skip setup. An IPv6 preset alone cannot
+   complete it.
 2. On Home, pick a country. In the full editor, the **Exit** control offers
    **Default**, **Country** to request a country or region, and **Server** to
    use a specific helper. Open **Server sources** to manage accounts or refresh
@@ -104,8 +110,9 @@ page or connection budget. Each source counts its own distinct servers.
 | Built-in IPv6 | One per supported region when the physical network has IPv6 and the WARP account has a matching preset. Available for the US, Germany, Finland, the Netherlands, the UK and Malaysia. |
 | Proton VPN | Each logical server once across all ready accounts. Usque checks the selected account's permissions again when connecting. |
 | VPN Gate | Each public IP once for supported configurations verified within 24 hours and still in the public pool. A server can qualify even if it is absent from the latest upstream list. |
+| Firefox IP Protection | Each eligible Mozilla/Fastly relay node once per country after signing in. Available for Smart country selection on desktop and Android. |
 
-Firefox IP Protection contributes eligible servers after a single opt-in at sign-in (via in-app browser WebChannel sign-in on Windows, Linux, and Android, or email/password with verification code/TOTP/unblock code on all platforms). The OAuth refresh token is stored encrypted locally per WARP account, automatically refreshes expired access tokens, activates free IP Protection entitlement on Guardian when needed, and stays active across restarts until you remove the source or clear app data.
+Firefox IP Protection contributes eligible servers after a single opt-in at sign-in (via in-app browser WebChannel sign-in on Windows, Linux, and Android, or email/password with verification code/TOTP/unblock code on all platforms). The OAuth refresh token is stored encrypted locally per WARP account, automatically refreshes expired access tokens, activates free IP Protection entitlement on Guardian when needed, and stays active across restarts until you remove the source or clear app data. Each node attempt issues at most one short-lived Guardian ProxyPass for a permitted Fastly UDP port (`80`, `443`, `3478`, `8080`, `8443`, `49152–65534`), resolves and dials Guardian and Fastly over protected physical-network sockets/DNS during VPN startup, and prevents staggered sibling WARP endpoints from spending a second pass or aborting an in-flight relay handshake.
 
 The first VPN Gate download is manual. Once a list exists, opening the editor
 refreshes it if it is over an hour old. During setup of a connection, a missing
@@ -210,8 +217,9 @@ application bypass to fix a loop. A failed MASQUE attempt never switches to dire
 
 WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家，并不是链式代理：
 
-1. 先借助辅助节点（内置 IPv6、Proton VPN 或 VPN Gate）建立 WARP 连接，使 Cloudflare 分配该国家的出口。
+1. 先借助辅助节点（内置 IPv6、Proton VPN、VPN Gate 或 Firefox IP Protection）建立 WARP 连接，使 Cloudflare 分配该国家的出口。
    除非开启**直连此节点**，Proton VPN 和 VPN Gate 节点都经一条私有 WARP（MASQUE）连接访问。
+   Firefox IP Protection 通过受保护的物理网络套接字和物理网络 DNS 直连 Mozilla 的 Fastly `CONNECT-UDP` 中继，因此 Fastly 在建连阶段能看到你的 IP 与 WARP 端点，但不会转发你的应用流量。
 2. 随后同一条 WARP 连接迁回你的网络，直连 Cloudflare 官方端点。
 3. 辅助节点断开，WARP 开始承载流量。随后核验出口国家，不是所选国家时自动切换到其他辅助节点并重新连接。
 
@@ -229,8 +237,8 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
 ## 开始使用
 
 1. 在**首页**点连接状态下方的出口位置，或进入 **代理 → WARP 出口地区**。如果看到引导，可以先连接普通 WARP，方便注册或下载。
-   设置 [Proton VPN](PROTON_VPN.md) 账号，或在 [VPN Gate](VPN_GATE.md) 下选择**下载服务器列表**。
-   已有无需重新登录且有可选服务器的 Proton 账号，或本地已有合格的 VPN Gate 公开节点，就可以直接进入。仅有内置 IPv6 端点时仍需完成引导。
+   设置 [Proton VPN](PROTON_VPN.md) 账号、登录 **Firefox IP Protection**，或在 [VPN Gate](VPN_GATE.md) 下选择**下载服务器列表**。
+   已有无需重新登录且有可选服务器的 Proton 账号、已登录的 Firefox IP Protection 来源，或本地已有合格的 VPN Gate 公开节点，就可以直接进入。仅有内置 IPv6 端点时仍需完成引导。
 2. 在首页直接选择国家。在完整设置页的**出口**选项中，**默认**使用 WARP 分配的出口，需要指定国家或地区时选择**按国家**，
    需要固定辅助节点时选择**指定节点**。可随时在**辅助节点来源**管理账号或刷新列表。
 3. 应用更改。开启地区时，Usque 会说明临时调整的设置。第一次选择国家时（包括通过场景启用），
@@ -277,8 +285,9 @@ Usque 不会自行改用其他国家。
 | 内置 IPv6 | 本地物理网络有 IPv6 且账号支持时，美国、德国、芬兰、荷兰、英国和马来西亚各计 1 个。 |
 | Proton VPN | 合并所有就绪账号，按逻辑服务器 ID 去重。建连时重新检查所用账号的权限。 |
 | VPN Gate | 仍在公开池中、配置受支持且过去 24 小时内验证通过的节点，按公网 IP 去重。最新一批上游列表缺少某个节点，不影响其在公开池中的有效验证。 |
+| Firefox IP Protection | 登录后按国家计入每个合格的 Mozilla/Fastly 中继节点，支持桌面端和 Android 的 Smart 按国家选点。 |
 
-Firefox IP Protection 在用户同意并登录后（Windows、Linux 和 Android 支持应用内 WebView WebChannel 网页登录，全平台支持邮箱密码及邮箱验证码/TOTP/解锁码直登），将合格节点按国家加入列表。OAuth 刷新令牌按 WARP 账号加密保存在本机，自动刷新访问令牌并在首次使用时自动激活免费 IP Protection 资格，重启后保持有效，移除来源或清除应用数据后立即撤销并删除。
+Firefox IP Protection 在用户同意并登录后（Windows、Linux 和 Android 支持应用内 WebView WebChannel 网页登录，全平台支持邮箱密码及邮箱验证码/TOTP/解锁码直登），将合格节点按国家加入列表。OAuth 刷新令牌按 WARP 账号加密保存在本机，自动刷新访问令牌并在首次使用时自动激活免费 IP Protection 资格，重启后保持有效，移除来源或清除应用数据后立即撤销并删除。每个节点尝试仅签发一次短时 Guardian ProxyPass，仅针对 Fastly 允许的 UDP 端口（`80`、`443`、`3478`、`8080`、`8443`、`49152–65534`），在 VPN 启动期通过物理网络 DNS 与受保护套接字访问 Guardian 和 Fastly，且自动多端点错峰竞速中的后续候选不会重复消耗通行证或中止在途握手。
 
 VPN Gate 列表首次由用户手动下载。已有目录后，打开地区页时若缓存超过 1 小时就会自动刷新。连接时若目标地区没有合格节点，也会尝试通过 WARP 刷新已有目录。
 

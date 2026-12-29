@@ -90,6 +90,10 @@ impl ConnectUdp {
             user_agent,
         } = relay;
         if stream.get_ref().1.alpn_protocol() != Some(b"h2") {
+            tracing::warn!(
+                stage = "connect_udp_alpn",
+                "firefox relay did not negotiate h2"
+            );
             return Err(DialError::Protocol);
         }
         let (client, mut conn) = h2::client::Builder::new()
@@ -98,18 +102,35 @@ impl ConnectUdp {
             .initial_connection_window_size(4 << 20)
             .handshake::<_, Bytes>(stream)
             .await
-            .map_err(|_| DialError::Network)?;
+            .map_err(|_| {
+                tracing::warn!(
+                    stage = "connect_udp_h2_handshake",
+                    "firefox relay h2 handshake failed"
+                );
+                DialError::Network
+            })?;
         // The TCP/TLS handshake alone does not imply support for extended CONNECT.
         // A pong follows the server's initial SETTINGS.
         let mut ping = conn.ping_pong().ok_or(DialError::Protocol)?;
         let driver = AbortOnDropHandle::new(tokio::spawn(async move {
             let _ = conn.await;
         }));
-        ping.ping(Ping::opaque())
-            .await
-            .map_err(|_| DialError::Closed)?;
-        let mut client = client.ready().await.map_err(|_| DialError::Closed)?;
+        ping.ping(Ping::opaque()).await.map_err(|_| {
+            tracing::warn!(stage = "connect_udp_ping", "firefox relay h2 ping failed");
+            DialError::Closed
+        })?;
+        let mut client = client.ready().await.map_err(|_| {
+            tracing::warn!(
+                stage = "connect_udp_ready",
+                "firefox relay h2 client not ready"
+            );
+            DialError::Closed
+        })?;
         if !client.is_extended_connect_protocol_enabled() {
+            tracing::warn!(
+                stage = "connect_udp_settings",
+                "firefox relay lacks extended connect"
+            );
             return Err(DialError::Protocol);
         }
         let host = peer.ip().to_string().replace(':', "%3A");
@@ -141,13 +162,30 @@ impl ConnectUdp {
             .header(http::header::USER_AGENT, ua)
             .body(())
             .map_err(|_| DialError::Protocol)?;
-        let (response, sender) = client
-            .send_request(request, false)
-            .map_err(|_| DialError::Closed)?;
-        let response = response.await.map_err(|_| DialError::Closed)?;
-        if !response.status().is_success() {
+        let (response, sender) = client.send_request(request, false).map_err(|_| {
             tracing::warn!(
+                stage = "connect_udp_send",
+                "firefox relay send_request failed"
+            );
+            DialError::Closed
+        })?;
+        let response = response.await.map_err(|_| {
+            tracing::warn!(
+                stage = "connect_udp_resp",
+                "firefox relay response await failed"
+            );
+            DialError::Closed
+        })?;
+        if !response.status().is_success() {
+            let proxy_status = response
+                .headers()
+                .get("proxy-status")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            tracing::warn!(
+                stage = "connect_udp_status",
                 status = response.status().as_u16(),
+                proxy_status,
                 "firefox connect-udp relay rejected target"
             );
             return Err(DialError::Rejected(response.status().as_u16()));

@@ -20,14 +20,46 @@ struct RaceScope {
     slots: Arc<tokio::sync::Semaphore>,
     cancellation: CancellationToken,
     strict: bool,
+    h3_timeout: Duration,
 }
 
+#[cfg(test)]
 pub(crate) async fn race_automatic<T, F, Fut>(
     profile: Profile,
     pool: EndpointPool,
     protector: Arc<dyn crate::socket::SocketProtector>,
     region: Option<CancellationToken>,
     slots: Arc<tokio::sync::Semaphore>,
+    connect: F,
+) -> Result<T, TransportError>
+where
+    T: RaceConnection,
+    F: Fn(Transport, SocketAddr, CancellationToken) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = Result<T, TransportError>> + Send + 'static,
+{
+    race_automatic_with_h3_timeout(
+        profile,
+        pool,
+        protector,
+        region,
+        slots,
+        Duration::from_secs(8),
+        connect,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "automatic endpoint race carries profile, pool, protector, region scope, candidate slots, and relay-aware H3 timeout"
+)]
+pub(crate) async fn race_automatic_with_h3_timeout<T, F, Fut>(
+    profile: Profile,
+    pool: EndpointPool,
+    protector: Arc<dyn crate::socket::SocketProtector>,
+    region: Option<CancellationToken>,
+    slots: Arc<tokio::sync::Semaphore>,
+    h3_timeout: Duration,
     connect: F,
 ) -> Result<T, TransportError>
 where
@@ -48,6 +80,7 @@ where
                 slots,
                 cancellation: cancellation.clone(),
                 strict,
+                h3_timeout,
             },
             connect,
         ))),
@@ -135,6 +168,7 @@ async fn run<T, F, Fut>(
         slots,
         cancellation,
         strict,
+        h3_timeout,
     }: RaceScope,
     connect: F,
 ) -> Result<T, TransportError>
@@ -242,7 +276,11 @@ where
                 };
                 let operation = connect(transport, target.endpoint, token.clone());
                 tokio::pin!(operation);
-                let limit = if lane == 0 { Duration::from_secs(8) } else { usque_core::endpoints::AUTOMATIC_H2_BATCH_TIMEOUT };
+                let limit = if lane == 0 {
+                    h3_timeout
+                } else {
+                    usque_core::endpoints::AUTOMATIC_H2_BATCH_TIMEOUT
+                };
                 let result = tokio::select! {
                     biased;
                     result = &mut operation => result,
