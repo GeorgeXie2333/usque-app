@@ -1,10 +1,10 @@
-//! Firefox Accounts (FxA) client identity, PBKDF2/HKDF key stretching, HAWK
+//! Firefox Accounts (FxA) client identity, HKDF key derivation, HAWK
 //! authentication, JWT expiry anchoring, and request header profiles.
 //!
 //! Uses Firefox's native OAuth client ID and VPN scope so accounts sign in via
-//! either direct FxA credentials (email/password + 2FA/unblock) or an in-app
-//! WebChannel browser login, then exchange the temporary session token for
-//! offline OAuth tokens and destroy the temporary session immediately.
+//! an in-app WebChannel browser login, then exchange the temporary session
+//! token for offline OAuth tokens and destroy the temporary session
+//! immediately.
 use super::Error;
 use base64::{
     Engine,
@@ -30,18 +30,12 @@ pub const DEFAULT_FIREFOX_MAJOR: &str = "158";
 pub const DEFAULT_FIREFOX_VERSION: &str = "160.0a1";
 
 const PROTOCOL_VERSION: &str = "identity.mozilla.com/picl/v1/";
-const PBKDF2_ROUNDS: u32 = 1000;
 const CLAIM_TIME_TOLERANCE_SECS: i64 = 60;
 
 pub const FXA_ERRNO_UNVERIFIED_ACCOUNT: i64 = 104;
 pub const FXA_ERRNO_INVALID_PARAMETER: i64 = 107;
 pub const FXA_ERRNO_INVALID_TOKEN: i64 = 108;
-pub const FXA_ERRNO_INCORRECT_EMAIL_CASE: i64 = 120;
-pub const FXA_ERRNO_REQUEST_BLOCKED: i64 = 125;
 pub const FXA_ERRNO_UNVERIFIED_SESSION: i64 = 138;
-pub const FXA_ERRNO_UNKNOWN_ACCOUNT: i64 = 102;
-pub const FXA_ERRNO_INCORRECT_PASSWORD: i64 = 103;
-pub const FXA_ERRNO_NO_PASSWORD: i64 = 201;
 
 pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut padded = Zeroizing::new([0_u8; 64]);
@@ -66,33 +60,6 @@ pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     outer.update(*opad);
     outer.update(inner_hash);
     outer.finalize().into()
-}
-
-pub(crate) fn pbkdf2_hmac_sha256(
-    password: &[u8],
-    salt: &[u8],
-    iterations: u32,
-    len: usize,
-) -> Zeroizing<Vec<u8>> {
-    let mut out = Zeroizing::new(Vec::with_capacity(len));
-    let mut block_index = 1_u32;
-    while out.len() < len {
-        let mut salt_block = Vec::with_capacity(salt.len() + 4);
-        salt_block.extend_from_slice(salt);
-        salt_block.extend_from_slice(&block_index.to_be_bytes());
-        let mut u = hmac_sha256(password, &salt_block);
-        let mut t = u;
-        for _ in 1..iterations {
-            u = hmac_sha256(password, &u);
-            for (dst, src) in t.iter_mut().zip(u.iter()) {
-                *dst ^= *src;
-            }
-        }
-        let take = (len - out.len()).min(t.len());
-        out.extend_from_slice(&t[..take]);
-        block_index += 1;
-    }
-    out
 }
 
 pub(crate) fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], len: usize) -> Zeroizing<Vec<u8>> {
@@ -140,15 +107,6 @@ fn hex_decode(raw: &str) -> Option<Zeroizing<Vec<u8>>> {
         out.push(((hi << 4) | lo) as u8);
     }
     Some(out)
-}
-
-/// Derive FxA `authPW` (hex-encoded 32 bytes) locally without sending the raw password.
-pub(crate) fn derive_auth_pw(email: &str, password: &str) -> Zeroizing<String> {
-    let salt = format!("{PROTOCOL_VERSION}quickStretch:{email}");
-    let quick = pbkdf2_hmac_sha256(password.as_bytes(), salt.as_bytes(), PBKDF2_ROUNDS, 32);
-    let info = format!("{PROTOCOL_VERSION}authPW");
-    let auth_pw = hkdf_sha256(&quick, &[0_u8], info.as_bytes(), 32);
-    Zeroizing::new(hex_encode(&auth_pw))
 }
 
 /// Derive HAWK `(token_id_hex, hmac_key)` from a 64-hex-char FxA session token.
@@ -220,12 +178,6 @@ pub(crate) fn random_hawk_nonce() -> Result<String, Error> {
 
 pub(crate) fn normalize_email(raw: &str) -> String {
     raw.trim().to_owned()
-}
-
-pub(crate) fn normalize_code(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .collect()
 }
 
 pub(crate) fn validate_session_token(raw: &str) -> Option<Zeroizing<String>> {
@@ -339,11 +291,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hawk_and_auth_pw_match_fxa_vectors() {
-        let auth_pw = derive_auth_pw("andré@example.org", "pässwörd");
-        assert_eq!(auth_pw.len(), 64);
-        assert!(auth_pw.bytes().all(|b| b.is_ascii_hexdigit()));
-
+    fn hawk_credentials_match_fxa_vectors() {
         let token = "00".repeat(32);
         let creds = derive_hawk_credentials(&token, "sessionToken").unwrap();
         assert_eq!(creds.id.len(), 64);

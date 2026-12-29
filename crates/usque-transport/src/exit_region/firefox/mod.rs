@@ -272,6 +272,10 @@ impl Session {
                     index,
                     key,
                     taken: AtomicBool::new(false),
+                    retries_left: 2,
+                    skip_peers: Vec::new(),
+                    skip_ipv6: false,
+                    attempted_peer: Arc::new(Mutex::new(None)),
                 })
             })
             .take(usque_core::exit_region::MAX_NODES)
@@ -284,6 +288,52 @@ pub(crate) struct Candidate {
     pub(super) key: String,
     index: usize,
     taken: AtomicBool,
+    retries_left: u8,
+    skip_peers: Vec<SocketAddr>,
+    skip_ipv6: bool,
+    attempted_peer: Arc<Mutex<Option<SocketAddr>>>,
+}
+
+pub(super) struct CandidateRetry {
+    session: Arc<Session>,
+    key: String,
+    index: usize,
+    retries_left: u8,
+    skip_peers: Vec<SocketAddr>,
+    skip_ipv6: bool,
+    attempted_peer: Arc<Mutex<Option<SocketAddr>>>,
+}
+
+impl CandidateRetry {
+    /// Builds a fresh single-pass candidate for a transient retry, rotating
+    /// away from a failed IPv6 family or WARP IPv4 endpoint when automatic
+    /// endpoints are in use.
+    pub(super) fn into_next_candidate(mut self, automatic_endpoints: bool) -> Option<Candidate> {
+        if self.retries_left == 0
+            || self.session.revoked.is_cancelled()
+            || Instant::now() >= self.session.expires
+        {
+            return None;
+        }
+        if automatic_endpoints && let Some(peer) = self.attempted_peer.lock().ok().and_then(|g| *g)
+        {
+            if peer.is_ipv6() {
+                self.skip_ipv6 = true;
+            } else if !self.skip_peers.contains(&peer) {
+                self.skip_peers.push(peer);
+            }
+        }
+        Some(Candidate {
+            session: self.session,
+            key: self.key,
+            index: self.index,
+            taken: AtomicBool::new(false),
+            retries_left: self.retries_left - 1,
+            skip_peers: self.skip_peers,
+            skip_ipv6: self.skip_ipv6,
+            attempted_peer: Arc::new(Mutex::new(None)),
+        })
+    }
 }
 
 /// UDP destination ports permitted by Mozilla's Fastly CONNECT-UDP relays
@@ -302,6 +352,18 @@ impl Candidate {
         self.session.revoked.clone()
     }
 
+    pub(super) fn retry_handle(&self) -> CandidateRetry {
+        CandidateRetry {
+            session: self.session.clone(),
+            key: self.key.clone(),
+            index: self.index,
+            retries_left: self.retries_left,
+            skip_peers: self.skip_peers.clone(),
+            skip_ipv6: self.skip_ipv6,
+            attempted_peer: self.attempted_peer.clone(),
+        }
+    }
+
     pub(super) fn is_taken(&self) -> bool {
         self.taken.load(Ordering::Acquire)
     }
@@ -310,6 +372,8 @@ impl Candidate {
         peer.port() != 0
             && !self.session.revoked.is_cancelled()
             && Instant::now() < self.session.expires
+            && !(self.skip_ipv6 && peer.is_ipv6())
+            && !self.skip_peers.contains(&peer)
             && ((cfg!(test) && peer.ip().is_loopback())
                 || (is_fastly_udp_port(peer.port())
                     && usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(peer.ip())))
@@ -327,6 +391,9 @@ impl Candidate {
         }
         if self.taken.swap(true, Ordering::AcqRel) {
             return Err(OpenError::AlreadyTaken);
+        }
+        if let Ok(mut slot) = self.attempted_peer.lock() {
+            *slot = Some(peer);
         }
         // Keep the TLS/H2 future out of the recursive Smart/endpoint race type.
         let association: std::pin::Pin<Box<dyn Future<Output = _> + Send + '_>> =

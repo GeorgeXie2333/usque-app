@@ -18,6 +18,7 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
   private var quit = DesktopQuitState()
   private var zeroTrust = DesktopZeroTrustSession()
   private var authenticationSession: ASWebAuthenticationSession?
+  private var firefoxSignInWindow: FirefoxSignInWindow?
   private var dialogOpen = false
   private var lastVisibility: Bool?
   private var deferredWindowPlacementRecovery = false
@@ -70,6 +71,7 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
   }
 
   deinit {
+    closeFirefoxBrowserSignIn()
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
     if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
   }
@@ -89,6 +91,7 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
     if quit.confirmed { return .terminateNow }
     guard let identifier = quit.begin() else { return .terminateLater }
     cancelZeroTrustLogin()
+    closeFirefoxBrowserSignIn()
     channel.invokeMethod("trayCommand", arguments: "disconnectAndExit") { [weak self] value in
       guard let self else { return }
       let serviceMessage = (value as? [String: Any])?["service_recovery_message"] as? String
@@ -248,6 +251,13 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
         result(FlutterError(code: code, message: text("Cloudflare login did not complete. Retry the login."), details: nil))
       } else { result(pending.callback) }
     case "cancelZeroTrustLogin": cancelZeroTrustLogin(); result(nil)
+    case "openFirefoxBrowserSignIn":
+      guard let url = values?["url"] as? String else { invalid(result); return }
+      let userAgent = values?["user_agent"] as? String ?? ""
+      openFirefoxBrowserSignIn(url: url, userAgent: userAgent, result: result)
+    case "closeFirefoxBrowserSignIn":
+      closeFirefoxBrowserSignIn()
+      result(nil)
     default: result(FlutterMethodNotImplemented)
     }
   }
@@ -281,6 +291,38 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
     let old = authenticationSession
     authenticationSession = nil
     old?.cancel()
+  }
+
+  private func closeFirefoxBrowserSignIn() {
+    let existing = firefoxSignInWindow
+    firefoxSignInWindow = nil
+    existing?.close(notifyUserClosed: false)
+  }
+
+  private func openFirefoxBrowserSignIn(
+    url: String,
+    userAgent: String,
+    result: @escaping FlutterResult
+  ) {
+    closeFirefoxBrowserSignIn()
+    guard let parsed = FirefoxSignInWindow.allowedStartURL(url) else {
+      result(
+        FlutterError(
+          code: "FIREFOX_BROWSER_UNAVAILABLE",
+          message: text("Invalid Firefox sign-in URL."),
+          details: nil))
+      return
+    }
+    showWindow()
+    firefoxSignInWindow = FirefoxSignInWindow(
+      channel: channel,
+      parent: window,
+      url: parsed,
+      userAgent: userAgent
+    ) { [weak self] in
+      self?.firefoxSignInWindow = nil
+    }
+    result(true)
   }
 
   private func beginZeroTrustLogin(_ team: String, result: @escaping FlutterResult) {

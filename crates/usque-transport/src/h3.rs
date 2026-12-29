@@ -715,7 +715,7 @@ async fn connect_h3_application(
 
     let single_pass_relay = relay.as_ref().is_some_and(|r| r.is_single_pass());
     let startup_timeout = if single_pass_relay {
-        Duration::from_secs(12)
+        Duration::from_secs(10)
     } else {
         CONNECT_TIMEOUT
     };

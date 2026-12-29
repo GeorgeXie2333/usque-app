@@ -88,8 +88,8 @@ impl Setup {
 
     pub(crate) fn h3_candidate_timeout(&self) -> Duration {
         match &self.helper {
-            // Guardian ProxyPass + Fastly H2 relay open (20s) plus relayed QUIC/H3 startup (12s).
-            Helper::Firefox(_) => Duration::from_secs(32),
+            // Guardian ProxyPass + Fastly H2 relay open (15s) plus relayed QUIC/H3 startup (10s).
+            Helper::Firefox(_) => Duration::from_secs(26),
             Helper::Tunnel(..) | Helper::Socks(_) => Duration::from_secs(8),
         }
     }
@@ -123,7 +123,7 @@ impl Setup {
     ) -> Result<Arc<Relay>, TransportError> {
         let timeout_budget = match &self.helper {
             // Firefox issues a fresh Guardian ProxyPass before dialing the Fastly H2 relay.
-            Helper::Firefox(_) => Duration::from_secs(20),
+            Helper::Firefox(_) => Duration::from_secs(15),
             Helper::Tunnel(..) | Helper::Socks(_) => Duration::from_secs(8),
         };
         let deadline = Instant::now() + timeout_budget;
@@ -318,6 +318,7 @@ impl Relay {
         if self.switched.is_cancelled() {
             return Ok(None);
         }
+        let mut channel_closed = false;
         {
             let channel = self.channel.read().await;
             let Some(channel) = channel.as_ref() else {
@@ -327,7 +328,24 @@ impl Relay {
                 biased;
                 _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
                 _ = self.switching.cancelled() => {},
-                result = channel.receive(self.peer) => return result.map(Some).map_err(|_| io::ErrorKind::BrokenPipe.into()),
+                result = channel.receive(self.peer) => match result {
+                    Ok(data) => return Ok(Some(data)),
+                    Err(_) if self.switching.is_cancelled() || self.switched.is_cancelled() => {}
+                    Err(_) => channel_closed = true,
+                },
+            }
+        }
+        if channel_closed {
+            // If CONNECT-IP 200 OK was the final packet before the relay closed
+            // its stream, give run_h3_actor a brief moment to invoke switch_to_local
+            // before surfacing BrokenPipe to the PathSocket receiver task.
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                _ = self.switching.cancelled() => {}
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
             }
         }
         self.wait_for_switch(cancel).await?;

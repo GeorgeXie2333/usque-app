@@ -1,9 +1,8 @@
 //! Account-scoped Firefox IP Protection manager for Desktop IPC and Android JNI.
 //!
-//! Coordinates interactive sign-in jobs (direct email/password + 2FA/unblock,
-//! or in-app WebChannel browser sign-in), encrypted `refresh_token` persistence,
-//! automatic token refresh & Guardian activation, Remote Settings server list
-//! fetching, and live Smart WARP pool binding.
+//! Coordinates in-app WebChannel browser sign-in jobs, encrypted
+//! `refresh_token` persistence, automatic token refresh & Guardian activation,
+//! Remote Settings server list fetching, and live Smart WARP pool binding.
 use super::{
     CountryPool, Error, NOTICE_VERSION, Node, Session,
     fxa::{self, OAUTH_SCOPE},
@@ -19,7 +18,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use usque_core::chain_exit::store::ProfileCipher;
@@ -29,7 +27,6 @@ use zeroize::Zeroizing;
 pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const REFRESH_LEAD_SECS: i64 = 120;
-const MAX_CODE_ATTEMPTS: usize = 5;
 const BROWSER_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,21 +75,10 @@ impl CommandRequest {
 }
 
 #[derive(Deserialize)]
-struct PasswordInput {
-    email: String,
-    password: String,
-}
-
-#[derive(Deserialize)]
 struct BrowserInput {
     #[serde(default)]
     email: String,
     session_token: String,
-}
-
-#[derive(Deserialize)]
-struct CodeInput {
-    code: String,
 }
 
 struct LiveCredentials {
@@ -302,7 +288,6 @@ impl ActivePool {
 struct SignInJob {
     profile_id: Uuid,
     state: Mutex<JobState>,
-    input_tx: mpsc::Sender<Zeroizing<String>>,
     cancel: CancellationToken,
 }
 
@@ -568,40 +553,6 @@ impl FirefoxManager {
                     },
                 }
             }
-            "login_password" => {
-                if request.accepted_version != Some(NOTICE_VERSION) {
-                    return CommandResponse {
-                        error: Some("firefox_consent_required".into()),
-                        ..Default::default()
-                    };
-                }
-                let Some(profile_id) = request.profile_id.filter(|id| !id.is_nil()) else {
-                    return CommandResponse {
-                        error: Some("firefox_selection_changed".into()),
-                        ..Default::default()
-                    };
-                };
-                let Ok(input) = serde_json::from_slice::<PasswordInput>(&sensitive_input) else {
-                    return CommandResponse {
-                        error: Some("firefox_account_unavailable".into()),
-                        ..Default::default()
-                    };
-                };
-                let email = fxa::normalize_email(&input.email);
-                let password = Zeroizing::new(input.password);
-                if email.is_empty() || password.is_empty() {
-                    return CommandResponse {
-                        error: Some("firefox_account_unavailable".into()),
-                        ..Default::default()
-                    };
-                }
-                let job_id = self.spawn_password_job(profile_id, email, password);
-                CommandResponse {
-                    job_id: Some(job_id),
-                    step: Some("working".into()),
-                    ..Default::default()
-                }
-            }
             "login_browser" => {
                 if request.accepted_version != Some(NOTICE_VERSION) {
                     return CommandResponse {
@@ -632,44 +583,6 @@ impl FirefoxManager {
                 CommandResponse {
                     job_id: Some(job_id),
                     step: Some("working".into()),
-                    ..Default::default()
-                }
-            }
-            "submit_code" => {
-                let Some(job_id) = request.job_id else {
-                    return CommandResponse {
-                        error: Some("firefox_selection_changed".into()),
-                        ..Default::default()
-                    };
-                };
-                let Ok(input) = serde_json::from_slice::<CodeInput>(&sensitive_input) else {
-                    return CommandResponse {
-                        error: Some("firefox_account_unavailable".into()),
-                        ..Default::default()
-                    };
-                };
-                let job = self
-                    .jobs
-                    .lock()
-                    .ok()
-                    .and_then(|jobs| jobs.get(&job_id).cloned());
-                let Some(job) = job else {
-                    return CommandResponse {
-                        error: Some("firefox_selection_changed".into()),
-                        ..Default::default()
-                    };
-                };
-                let _ = job.input_tx.try_send(Zeroizing::new(input.code));
-                let snap = job.state.lock().map(|g| g.clone()).unwrap_or(JobState {
-                    step: "working".into(),
-                    error: None,
-                    pool: None,
-                });
-                CommandResponse {
-                    job_id: Some(job_id),
-                    step: Some(snap.step),
-                    error: snap.error,
-                    pool: snap.pool,
                     ..Default::default()
                 }
             }
@@ -732,11 +645,7 @@ impl FirefoxManager {
         }
     }
 
-    fn create_job(
-        &self,
-        profile_id: Uuid,
-    ) -> (String, Arc<SignInJob>, mpsc::Receiver<Zeroizing<String>>) {
-        let (tx, rx) = mpsc::channel(4);
+    fn create_job(&self, profile_id: Uuid) -> (String, Arc<SignInJob>) {
         let job_id = Uuid::new_v4().to_string();
         let job = Arc::new(SignInJob {
             profile_id,
@@ -745,7 +654,6 @@ impl FirefoxManager {
                 error: None,
                 pool: None,
             }),
-            input_tx: tx,
             cancel: CancellationToken::new(),
         });
         if let Ok(mut jobs) = self.jobs.lock() {
@@ -760,7 +668,7 @@ impl FirefoxManager {
             });
             jobs.insert(job_id.clone(), job.clone());
         }
-        (job_id, job, rx)
+        (job_id, job)
     }
 
     fn set_job_state(job: &SignInJob, step: &str, error: Option<&str>, pool: Option<PoolSnapshot>) {
@@ -771,184 +679,13 @@ impl FirefoxManager {
         }
     }
 
-    fn spawn_password_job(
-        self: &Arc<Self>,
-        profile_id: Uuid,
-        email: String,
-        password: Zeroizing<String>,
-    ) -> String {
-        let (job_id, job, mut rx) = self.create_job(profile_id);
-        let manager = self.clone();
-        tokio::spawn(async move {
-            let result = tokio::select! {
-                biased;
-                _ = job.cancel.cancelled() => Err("firefox_cancelled".to_owned()),
-                _ = tokio::time::sleep(SIGN_IN_TIMEOUT) => Err("firefox_timeout".to_owned()),
-                res = manager.run_password_flow(profile_id, &job, &mut rx, email, password) => res,
-            };
-            match result {
-                Ok(pool) => Self::set_job_state(&job, "done", None, Some(pool)),
-                Err(code) if code == "firefox_cancelled" => {
-                    Self::set_job_state(&job, "cancelled", Some(&code), None)
-                }
-                Err(code) => Self::set_job_state(&job, "failed", Some(&code), None),
-            }
-        });
-        job_id
-    }
-
-    async fn run_password_flow(
-        &self,
-        profile_id: Uuid,
-        job: &SignInJob,
-        rx: &mut mpsc::Receiver<Zeroizing<String>>,
-        email: String,
-        password: Zeroizing<String>,
-    ) -> Result<PoolSnapshot, String> {
-        let mut login = match self.client.fxa_login(&email, &password, None).await {
-            Ok(reply) => reply,
-            Err(ApiError::Fxa(ref f)) if f.errno == Some(fxa::FXA_ERRNO_REQUEST_BLOCKED) => {
-                self.client
-                    .fxa_send_unblock_code(&email)
-                    .await
-                    .map_err(|e| map_api_error(&e).to_owned())?;
-                let mut attempts = 0;
-                loop {
-                    Self::set_job_state(
-                        job,
-                        "need_unblock_code",
-                        if attempts > 0 {
-                            Some("firefox_wrong_code")
-                        } else {
-                            None
-                        },
-                        None,
-                    );
-                    let code = rx
-                        .recv()
-                        .await
-                        .ok_or_else(|| "firefox_cancelled".to_owned())?;
-                    Self::set_job_state(job, "working", None, None);
-                    match self.client.fxa_login(&email, &password, Some(&code)).await {
-                        Ok(reply) => break reply,
-                        Err(ApiError::Fxa(_)) if attempts + 1 < MAX_CODE_ATTEMPTS => {
-                            attempts += 1;
-                        }
-                        Err(e) => return Err(map_api_error(&e).to_owned()),
-                    }
-                }
-            }
-            Err(e) => return Err(map_api_error(&e).to_owned()),
-        };
-
-        let session_token = login.session_token.clone();
-        let outcome = async {
-            if !login.verified {
-                match login.verification_method.as_str() {
-                    "totp-2fa" => {
-                        let mut attempts = 0;
-                        loop {
-                            Self::set_job_state(
-                                job,
-                                "need_totp",
-                                if attempts > 0 {
-                                    Some("firefox_wrong_code")
-                                } else {
-                                    None
-                                },
-                                None,
-                            );
-                            let code = rx
-                                .recv()
-                                .await
-                                .ok_or_else(|| "firefox_cancelled".to_owned())?;
-                            Self::set_job_state(job, "working", None, None);
-                            match self.client.fxa_verify_totp(&session_token, &code).await {
-                                Ok(true) => break,
-                                Ok(false) | Err(ApiError::Fxa(_))
-                                    if attempts + 1 < MAX_CODE_ATTEMPTS =>
-                                {
-                                    attempts += 1;
-                                }
-                                Ok(false) => return Err("firefox_wrong_code".to_owned()),
-                                Err(e) => return Err(map_api_error(&e).to_owned()),
-                            }
-                        }
-                    }
-                    "email-2fa" => {
-                        let mut attempts = 0;
-                        loop {
-                            Self::set_job_state(
-                                job,
-                                "need_email_code",
-                                if attempts > 0 {
-                                    Some("firefox_wrong_code")
-                                } else {
-                                    None
-                                },
-                                None,
-                            );
-                            let code = rx
-                                .recv()
-                                .await
-                                .ok_or_else(|| "firefox_cancelled".to_owned())?;
-                            Self::set_job_state(job, "working", None, None);
-                            match self
-                                .client
-                                .fxa_verify_email_code(&session_token, &code)
-                                .await
-                            {
-                                Ok(()) => break,
-                                Err(ApiError::Fxa(_)) if attempts + 1 < MAX_CODE_ATTEMPTS => {
-                                    attempts += 1;
-                                }
-                                Err(e) => return Err(map_api_error(&e).to_owned()),
-                            }
-                        }
-                    }
-                    _ => {
-                        // Email link confirmation: poll recovery_email/status while also
-                        // accepting a manual "continue" ping from the UI.
-                        Self::set_job_state(job, "need_email_link", None, None);
-                        loop {
-                            match self.client.fxa_session_verified(&session_token).await {
-                                Ok(true) => break,
-                                Ok(false) => {}
-                                Err(ApiError::Fxa(ref f)) if f.is_reauth_required() => {
-                                    return Err("firefox_account_unavailable".to_owned());
-                                }
-                                Err(_) => {}
-                            }
-                            tokio::select! {
-                                _ = tokio::time::sleep(BROWSER_POLL_INTERVAL) => {}
-                                msg = rx.recv() => {
-                                    if msg.is_none() {
-                                        return Err("firefox_cancelled".to_owned());
-                                    }
-                                }
-                            }
-                        }
-                        Self::set_job_state(job, "working", None, None);
-                    }
-                }
-                login.verified = true;
-            }
-            self.finish_session_exchange(profile_id, &login.email, &session_token)
-                .await
-        }
-        .await;
-        // Always destroy the temporary FxA session token so it never lingers as "unknown".
-        self.client.fxa_destroy_session(&session_token).await;
-        outcome
-    }
-
     fn spawn_browser_job(
         self: &Arc<Self>,
         profile_id: Uuid,
         email: String,
         session_token: Zeroizing<String>,
     ) -> String {
-        let (job_id, job, _rx) = self.create_job(profile_id);
+        let (job_id, job) = self.create_job(profile_id);
         let manager = self.clone();
         tokio::spawn(async move {
             let result = tokio::select! {
@@ -1060,14 +797,10 @@ fn map_api_error(error: &ApiError) -> &'static str {
         ApiError::RateLimited => "firefox_rate_limited",
         ApiError::RegionUnavailable => "firefox_region_unavailable",
         ApiError::Blocked406 => "firefox_blocked",
-        ApiError::Fxa(fxa) => match fxa.errno {
-            Some(fxa::FXA_ERRNO_UNKNOWN_ACCOUNT) => "firefox_no_account",
-            Some(fxa::FXA_ERRNO_INCORRECT_PASSWORD) => "firefox_wrong_password",
-            Some(fxa::FXA_ERRNO_NO_PASSWORD) => "firefox_no_password",
-            _ => "firefox_account_unavailable",
-        },
-        ApiError::NotEntitled | ApiError::TokenInvalid | ApiError::Network | ApiError::Protocol => {
-            "firefox_account_unavailable"
-        }
+        ApiError::Fxa(_)
+        | ApiError::NotEntitled
+        | ApiError::TokenInvalid
+        | ApiError::Network
+        | ApiError::Protocol => "firefox_account_unavailable",
     }
 }

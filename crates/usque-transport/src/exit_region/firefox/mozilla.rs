@@ -4,9 +4,8 @@ use super::{
     Error, Node,
     fxa::{
         self, DEFAULT_FIREFOX_MAJOR, DEFAULT_FIREFOX_VERSION, DEVICE_NAME, FIREFOX_CLIENT_ID,
-        FXA_AUTH_BASE, FXA_ERRNO_INCORRECT_EMAIL_CASE, FXA_ERRNO_INVALID_PARAMETER,
-        FXA_ERRNO_INVALID_TOKEN, FXA_OAUTH_TOKEN_URL, GUARDIAN_BASE, OAUTH_SCOPE,
-        PRODUCT_DETAILS_URL, SERVER_LIST_URL,
+        FXA_AUTH_BASE, FXA_ERRNO_INVALID_PARAMETER, FXA_ERRNO_INVALID_TOKEN, FXA_OAUTH_TOKEN_URL,
+        GUARDIAN_BASE, OAUTH_SCOPE, PRODUCT_DETAILS_URL, SERVER_LIST_URL,
     },
     guardian::{ProxyPass, Relay, valid_token},
     serverlist,
@@ -31,6 +30,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const RELAY_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const RELAY_TLS_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_JSON_BODY: usize = 64 * 1024;
 const MAX_SERVER_LIST_BODY: usize = 4 * 1024 * 1024;
 
@@ -59,7 +60,6 @@ impl Default for Endpoints {
 pub(crate) struct FxaError {
     pub status: u16,
     pub errno: Option<i64>,
-    pub email: Option<String>,
 }
 
 impl FxaError {
@@ -93,16 +93,16 @@ impl ApiError {
         match self {
             Self::QuotaExhausted => Error::Quota,
             Self::RateLimited => Error::RateLimited,
-            _ => Error::Account,
+            // Transient transport, protocol, or Fastly 406 blocks must not
+            // revoke a signed-in session; only genuine auth/entitlement
+            // rejections do.
+            Self::Network | Self::Protocol | Self::Blocked406 => Error::Proxy,
+            Self::Fxa(fxa) if !fxa.is_reauth_required() => Error::Proxy,
+            Self::NotEntitled | Self::TokenInvalid | Self::RegionUnavailable | Self::Fxa(_) => {
+                Error::Account
+            }
         }
     }
-}
-
-pub(crate) struct LoginReply {
-    pub session_token: Zeroizing<String>,
-    pub verified: bool,
-    pub verification_method: String,
-    pub email: String,
 }
 
 pub(crate) struct OAuthTokens {
@@ -498,13 +498,11 @@ impl MozillaClient {
         #[derive(Deserialize)]
         struct ErrBody {
             errno: Option<i64>,
-            email: Option<String>,
         }
         let parsed = serde_json::from_slice::<ErrBody>(body).ok();
         ApiError::Fxa(FxaError {
             status: status.as_u16(),
-            errno: parsed.as_ref().and_then(|e| e.errno),
-            email: parsed.and_then(|e| e.email),
+            errno: parsed.and_then(|e| e.errno),
         })
     }
 
@@ -575,197 +573,6 @@ impl MozillaClient {
         }
         let version = self.current_firefox_version();
         serverlist::parse_server_list(&body, &version, None).map_err(|_| ApiError::Protocol)
-    }
-
-    /// Direct FxA email/password login, automatically retrying case correction (errno 120)
-    /// and omitting `verificationMethod` if rejected with errno 107.
-    pub async fn fxa_login(
-        &self,
-        email: &str,
-        password: &str,
-        unblock_code: Option<&str>,
-    ) -> Result<LoginReply, ApiError> {
-        match self.fxa_login_as(email, None, password, unblock_code).await {
-            Err(ApiError::Fxa(err))
-                if err.errno == Some(FXA_ERRNO_INCORRECT_EMAIL_CASE)
-                    && err
-                        .email
-                        .as_deref()
-                        .is_some_and(|e| !e.is_empty() && e != email) =>
-            {
-                let canonical = err.email.unwrap();
-                self.fxa_login_as(&canonical, Some(email), password, unblock_code)
-                    .await
-            }
-            other => other,
-        }
-    }
-
-    async fn fxa_login_as(
-        &self,
-        email: &str,
-        original_email: Option<&str>,
-        password: &str,
-        unblock_code: Option<&str>,
-    ) -> Result<LoginReply, ApiError> {
-        match self
-            .fxa_login_attempt(
-                email,
-                original_email,
-                password,
-                Some("email-2fa"),
-                unblock_code,
-            )
-            .await
-        {
-            Err(ApiError::Fxa(err)) if err.errno == Some(FXA_ERRNO_INVALID_PARAMETER) => {
-                self.fxa_login_attempt(email, original_email, password, None, unblock_code)
-                    .await
-            }
-            other => other,
-        }
-    }
-
-    async fn fxa_login_attempt(
-        &self,
-        email: &str,
-        original_email: Option<&str>,
-        password: &str,
-        verification_method: Option<&str>,
-        unblock_code: Option<&str>,
-    ) -> Result<LoginReply, ApiError> {
-        let auth_pw = fxa::derive_auth_pw(email, password);
-        let mut payload = serde_json::Map::new();
-        payload.insert("email".into(), serde_json::Value::String(email.to_owned()));
-        payload.insert(
-            "authPW".into(),
-            serde_json::Value::String(auth_pw.as_str().to_owned()),
-        );
-        if let Some(orig) = original_email {
-            payload.insert(
-                "originalLoginEmail".into(),
-                serde_json::Value::String(orig.to_owned()),
-            );
-        }
-        if let Some(method) = verification_method {
-            payload.insert(
-                "verificationMethod".into(),
-                serde_json::Value::String(method.to_owned()),
-            );
-        }
-        if let Some(code) = unblock_code {
-            payload.insert(
-                "unblockCode".into(),
-                serde_json::Value::String(fxa::normalize_code(code).to_ascii_uppercase()),
-            );
-        }
-        let body = Zeroizing::new(serde_json::to_vec(&payload).map_err(|_| ApiError::Protocol)?);
-        let url = format!("{}/account/login", self.endpoints.fxa_auth_base);
-        let (status, _, reply) = self
-            .send_http1(
-                Method::POST,
-                &url,
-                Self::control_headers(true),
-                Some(body),
-                MAX_JSON_BODY,
-            )
-            .await?;
-        if status != StatusCode::OK {
-            return Err(Self::parse_fxa_error(status, &reply));
-        }
-        #[derive(Deserialize)]
-        struct RawLogin {
-            #[serde(rename = "sessionToken")]
-            session_token: String,
-            #[serde(default)]
-            verified: bool,
-            #[serde(rename = "verificationMethod", default)]
-            verification_method: String,
-        }
-        let parsed: RawLogin = serde_json::from_slice(&reply).map_err(|_| ApiError::Protocol)?;
-        let session_token =
-            fxa::validate_session_token(&parsed.session_token).ok_or(ApiError::Protocol)?;
-        Ok(LoginReply {
-            session_token,
-            verified: parsed.verified,
-            verification_method: parsed.verification_method,
-            email: email.to_owned(),
-        })
-    }
-
-    pub async fn fxa_send_unblock_code(&self, email: &str) -> Result<(), ApiError> {
-        let body = Zeroizing::new(
-            serde_json::to_vec(&serde_json::json!({ "email": email }))
-                .map_err(|_| ApiError::Protocol)?,
-        );
-        let url = format!(
-            "{}/account/login/send_unblock_code",
-            self.endpoints.fxa_auth_base
-        );
-        let (status, _, reply) = self
-            .send_http1(
-                Method::POST,
-                &url,
-                Self::control_headers(true),
-                Some(body),
-                MAX_JSON_BODY,
-            )
-            .await?;
-        if status != StatusCode::OK {
-            return Err(Self::parse_fxa_error(status, &reply));
-        }
-        Ok(())
-    }
-
-    pub async fn fxa_verify_email_code(
-        &self,
-        session_token: &str,
-        code: &str,
-    ) -> Result<(), ApiError> {
-        let normalized = fxa::normalize_code(code);
-        let body = Zeroizing::new(
-            serde_json::to_vec(&serde_json::json!({ "code": normalized }))
-                .map_err(|_| ApiError::Protocol)?,
-        );
-        let url = format!("{}/session/verify_code", self.endpoints.fxa_auth_base);
-        let mut headers = Self::control_headers(true);
-        headers.push((
-            header::AUTHORIZATION,
-            Self::hawk_auth_header("POST", &url, session_token, Some(&body))?,
-        ));
-        let (status, _, reply) = self
-            .send_http1(Method::POST, &url, headers, Some(body), MAX_JSON_BODY)
-            .await?;
-        if status != StatusCode::OK {
-            return Err(Self::parse_fxa_error(status, &reply));
-        }
-        Ok(())
-    }
-
-    pub async fn fxa_verify_totp(&self, session_token: &str, code: &str) -> Result<bool, ApiError> {
-        let normalized = fxa::normalize_code(code);
-        let body = Zeroizing::new(
-            serde_json::to_vec(&serde_json::json!({ "code": normalized }))
-                .map_err(|_| ApiError::Protocol)?,
-        );
-        let url = format!("{}/session/verify/totp", self.endpoints.fxa_auth_base);
-        let mut headers = Self::control_headers(true);
-        headers.push((
-            header::AUTHORIZATION,
-            Self::hawk_auth_header("POST", &url, session_token, Some(&body))?,
-        ));
-        let (status, _, reply) = self
-            .send_http1(Method::POST, &url, headers, Some(body), MAX_JSON_BODY)
-            .await?;
-        if status != StatusCode::OK {
-            return Err(Self::parse_fxa_error(status, &reply));
-        }
-        #[derive(Deserialize)]
-        struct TotpReply {
-            success: Option<bool>,
-        }
-        let parsed: TotpReply = serde_json::from_slice(&reply).map_err(|_| ApiError::Protocol)?;
-        parsed.success.ok_or(ApiError::Protocol)
     }
 
     pub async fn fxa_session_verified(&self, session_token: &str) -> Result<bool, ApiError> {
@@ -1197,9 +1004,12 @@ impl MozillaClient {
     ) -> Result<(ProxyPass, QuotaReading), ApiError> {
         let url = format!("{}/api/v1/fpn/token", self.endpoints.guardian_base);
         let headers = Self::guardian_headers(access_token)?;
-        let (status, reply_headers, body) = self
-            .send_http1_protected(Method::GET, &url, headers, None, MAX_JSON_BODY, protector)
-            .await?;
+        let (status, reply_headers, body) = tokio::time::timeout(
+            RELAY_HTTP_TIMEOUT,
+            self.send_http1_protected(Method::GET, &url, headers, None, MAX_JSON_BODY, protector),
+        )
+        .await
+        .map_err(|_| ApiError::Network)??;
         let received_at = Instant::now();
         let received_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1328,13 +1138,19 @@ impl MozillaClient {
             .map_err(|_| Error::Proxy)?;
         let server_name =
             rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| Error::Proxy)?;
-        let stream = TlsConnector::from(self.tls_h2.clone())
-            .connect(server_name, tcp)
-            .await
-            .map_err(|err| {
-                tracing::warn!(stage = "relay_tls", kind = ?err.kind(), "firefox relay tls handshake failed");
-                Error::Proxy
-            })?;
+        let stream = tokio::time::timeout(
+            RELAY_TLS_TIMEOUT,
+            TlsConnector::from(self.tls_h2.clone()).connect(server_name, tcp),
+        )
+        .await
+        .map_err(|_| {
+            tracing::warn!(stage = "relay_tls", "firefox relay tls handshake timed out");
+            Error::Proxy
+        })?
+        .map_err(|err| {
+            tracing::warn!(stage = "relay_tls", kind = ?err.kind(), "firefox relay tls handshake failed");
+            Error::Proxy
+        })?;
         Ok(Relay {
             authority: node.authority.clone(),
             stream,

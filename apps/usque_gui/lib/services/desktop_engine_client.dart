@@ -99,19 +99,6 @@ class DesktopEngineClient
       _firefox.refreshPool(profileId);
 
   @override
-  Future<FirefoxJobState> startFirefoxPasswordLogin({
-    required String profileId,
-    required int acceptedVersion,
-    required String email,
-    required String password,
-  }) => _firefox.startPasswordLogin(
-    profileId: profileId,
-    acceptedVersion: acceptedVersion,
-    email: email,
-    password: password,
-  );
-
-  @override
   Future<FirefoxJobState> startFirefoxBrowserLogin({
     required String profileId,
     required int acceptedVersion,
@@ -123,12 +110,6 @@ class DesktopEngineClient
     email: email,
     sessionToken: sessionToken,
   );
-
-  @override
-  Future<FirefoxJobState> submitFirefoxCode({
-    required String jobId,
-    required String code,
-  }) => _firefox.submitCode(jobId: jobId, code: code);
 
   @override
   Future<FirefoxJobState> pollFirefoxJob(String jobId) =>

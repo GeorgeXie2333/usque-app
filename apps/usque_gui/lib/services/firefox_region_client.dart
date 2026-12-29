@@ -67,23 +67,11 @@ abstract interface class FirefoxRegionAuthClient
 
   Future<void> refreshFirefoxPool(String profileId);
 
-  Future<FirefoxJobState> startFirefoxPasswordLogin({
-    required String profileId,
-    required int acceptedVersion,
-    required String email,
-    required String password,
-  });
-
   Future<FirefoxJobState> startFirefoxBrowserLogin({
     required String profileId,
     required int acceptedVersion,
     required String email,
     required String sessionToken,
-  });
-
-  Future<FirefoxJobState> submitFirefoxCode({
-    required String jobId,
-    required String code,
   });
 
   Future<FirefoxJobState> pollFirefoxJob(String jobId);
@@ -171,7 +159,10 @@ class FirefoxRegionController {
   }
 
   bool get supportsBrowserSignIn =>
-      Platform.isWindows || Platform.isLinux || Platform.isAndroid;
+      Platform.isWindows ||
+      Platform.isMacOS ||
+      Platform.isLinux ||
+      Platform.isAndroid;
 
   String get browserLoginUrl => _browserLoginUrl;
   String get userAgent => _userAgent;
@@ -209,20 +200,6 @@ class FirefoxRegionController {
     poolFor(profileId).value = null;
   }
 
-  Future<FirefoxJobState> startPasswordLogin({
-    required String profileId,
-    required int acceptedVersion,
-    required String email,
-    required String password,
-  }) => _invoke(
-    {
-      'action': 'login_password',
-      'profile_id': profileId,
-      'accepted_version': acceptedVersion,
-    },
-    secretPayload: {'email': email, 'password': password},
-  );
-
   Future<FirefoxJobState> startBrowserLogin({
     required String profileId,
     required int acceptedVersion,
@@ -235,14 +212,6 @@ class FirefoxRegionController {
       'accepted_version': acceptedVersion,
     },
     secretPayload: {'email': email, 'session_token': sessionToken},
-  );
-
-  Future<FirefoxJobState> submitCode({
-    required String jobId,
-    required String code,
-  }) => _invoke(
-    {'action': 'submit_code', 'job_id': jobId},
-    secretPayload: {'code': code},
   );
 
   Future<FirefoxJobState> pollJob(String jobId, {String? profileId}) async {

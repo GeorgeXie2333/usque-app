@@ -9,7 +9,7 @@ const PRESET: &str = "ipv6";
 
 enum Source {
     Preset(EndpointPresetRegion),
-    Firefox(std::vec::IntoIter<firefox::Candidate>),
+    Firefox(std::collections::VecDeque<firefox::Candidate>),
     #[cfg(feature = "wireguard")]
     Proton(
         crate::proton_vpn::regions::Accounts,
@@ -99,14 +99,16 @@ pub(super) async fn connect(
     let (mut sources, unavailable, age) =
         load.await.map_err(|_| RegionError::DirectoryUnavailable)?;
     if let Some(pool) = &intent.firefox {
-        let nodes = firefox::Session::candidates(
-            pool,
-            profile,
-            &settings.country,
-            &intent.check.excluded(),
-        );
+        let excluded_now = intent.check.excluded();
+        let mut nodes =
+            firefox::Session::candidates(pool, profile, &settings.country, &excluded_now);
+        // Cooling is a preference. A single-node country must still be tried
+        // on explicit retry unless it was excluded for exiting in another country.
+        if nodes.is_empty() && excluded_now.len() > wrong.len() {
+            nodes = firefox::Session::candidates(pool, profile, &settings.country, &wrong);
+        }
         if !nodes.is_empty() {
-            sources.push(Source::Firefox(nodes.into_iter()));
+            sources.push(Source::Firefox(nodes.into()));
         }
     }
     if let Some(region) = settings.smart_preset()
@@ -289,11 +291,12 @@ async fn dial(
     };
     match source {
         Source::Firefox(mut nodes) => {
-            let Some(candidate) = nodes.next() else {
+            let Some(candidate) = nodes.pop_front() else {
                 return (None, Err(RegionError::NoNodes.into()));
             };
             let key = candidate.key.clone();
             let revoked = candidate.revoked();
+            let retry_handle = candidate.retry_handle();
             let dial = attempt.dial_target(Helper::Firefox(candidate));
             tokio::pin!(dial);
             let result = tokio::select! {
@@ -307,8 +310,20 @@ async fn dial(
                 }
                 result = &mut dial => result.map(|connection| attempt.admit(connection)),
             };
+            let retryable = !attempt.cancel.is_cancelled()
+                && !revoked.is_cancelled()
+                && attempt.protector.network_generation() == attempt.generation
+                && result.as_ref().is_err_and(|error| !race::terminal(error));
+            let automatic_endpoints =
+                attempt.profile.endpoint.selection == usque_core::EndpointSelection::Automatic;
+            if retryable
+                && let Some(retry_candidate) = retry_handle.into_next_candidate(automatic_endpoints)
+            {
+                nodes.push_front(retry_candidate);
+                return (Some(Source::Firefox(nodes)), result);
+            }
             let next =
-                (nodes.len() > 0 && !revoked.is_cancelled()).then_some(Source::Firefox(nodes));
+                (!nodes.is_empty() && !revoked.is_cancelled()).then_some(Source::Firefox(nodes));
             (next, opened_by(result, Some(key)))
         }
         Source::Preset(region) => {
