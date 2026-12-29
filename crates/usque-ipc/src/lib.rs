@@ -1815,6 +1815,7 @@ mod tests {
         assert!(legacy.exit_region.is_none());
         let profile = crate::v1::Profile {
             exit_region: Some(crate::v1::ExitRegionSettings {
+                strict: false,
                 enabled: true,
                 country: "JP".into(),
                 ..Default::default()
@@ -1825,6 +1826,11 @@ mod tests {
             profile.encode_to_vec(),
             [0xf2, 1, 6, 8, 1, 18, 2, b'J', b'P']
         );
+        let strict = crate::v1::ExitRegionSettings {
+            strict: true,
+            ..Default::default()
+        };
+        assert_eq!(strict.encode_to_vec(), [0x30, 1]);
         let caps = crate::v1::Capabilities {
             exit_region: true,
             ..Default::default()

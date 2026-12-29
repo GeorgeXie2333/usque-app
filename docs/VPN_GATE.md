@@ -21,8 +21,9 @@ browse the cached list and prepare or favorite cached configurations. See
 ## Temporary use for regional WARP
 
 For [WARP exit region](WARP_EXIT_REGION.md), VPN Gate carries only the setup of
-a separate HTTP/3 session. Usque tears down the volunteer tunnel and its
-underlying MASQUE session before checking WARP. **Smart** requires the requested
+a separate HTTP/3 session. Each volunteer tunnel closes after migration.
+The shared private MASQUE session closes after all workers have stopped,
+before any application traffic uses the winner. **Smart** requires the requested
 region and races available sources. Manual mode shows the volunteer server's
 observed country at setup. Download the first list from **Server sources**.
 Smart reads the public pool without favorite ordering. The region picker
@@ -34,12 +35,40 @@ even when it is missing from that list.
 After the first-use notice has been accepted, choosing a Smart country while
 connected can start downloading the first eligible OpenVPN configuration over
 the existing WARP session. Applying a selection can also start this work.
-There is no speculative volunteer connection or directory refresh. A change of
+A speculative download never contacts volunteers or refreshes the directory.
+After confirmation on Android, a country offered only by VPN Gate can also
+check the first downloaded TCP endpoint through the outgoing WARP session.
+This sends no credentials and does not establish OpenVPN. If that check fails
+for a single candidate, cancel to keep the current connection or continue
+to try the actual switch. UDP candidates need the real tunnel test. A change of
 target replaces the pending request. The result is private to this account
 and country, stays in memory and is eligible for reuse for up to two minutes.
 Before reuse, Usque checks the selected node, configuration digest and current
 test result again. A miss falls back to normal preparation. Proton and VPN Gate
 can still start in parallel.
+
+For an initial Smart selection with multiple eligible servers and a free attempt
+slot, two workers take distinct servers from the same ranked list. They share a
+private WARP connection. Each worker loads its own pinned configuration in memory,
+checks the current public pool again before connecting and owns its own OpenVPN
+and QUIC sessions. After a failure the free worker takes the next unused server.
+The first migrated session to meet the selected verification policy wins. The
+other worker is cancelled and joined before handoff. Cleanup, socket protection
+and endpoint pin errors can still veto the winner. The five-candidate limit
+covers all sources and both workers together.
+
+For Smart VPN Gate only, an unanswered OpenVPN startup gets four seconds.
+After the first forwarded QUIC datagram, all WARP endpoints on that server
+share a 2.5-second window for a QUIC reply. Retransmission does not reset it.
+A reply gives the handshake more time. A silent attempt stops and joins its
+workers before its slot is reused. Silence alone cannot distinguish a
+UDP restriction from packet loss or a remote outage.
+
+The client ranks recent local successes first and moves recent failures down
+before applying the five-server limit. The bounded in-memory history expires
+after 15 minutes for successes and three minutes for failures. Within each
+tier, prefer advertised servers, newer two-hour probe windows, then latency.
+A single eligible server remains selectable for an explicit retry.
 
 The long-lived chain behavior described below applies when **Chain proxy** is on.
 

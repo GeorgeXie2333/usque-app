@@ -55,6 +55,21 @@ pub(super) fn prefetch_region(target: &Profile) {
 }
 
 pub(super) fn start_region_prefetch(account: uuid::Uuid, country: &str) {
+    queue_region_prefetch(account, country, None);
+}
+
+pub(super) fn check_region(account: uuid::Uuid, country: &str) -> bool {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    queue_region_prefetch(account, country, Some(tx));
+    rx.recv_timeout(Duration::from_millis(3400))
+        .unwrap_or(false)
+}
+
+fn queue_region_prefetch(
+    account: uuid::Uuid,
+    country: &str,
+    reply: Option<std::sync::mpsc::SyncSender<bool>>,
+) {
     let revision = {
         let mut intent = PREFETCH_INTENT.lock().unwrap_or_else(|e| e.into_inner());
         *intent = intent.wrapping_add(1);
@@ -68,6 +83,7 @@ pub(super) fn start_region_prefetch(account: uuid::Uuid, country: &str) {
             revision,
             account,
             country.to_owned(),
+            reply,
         ));
     }
 }
@@ -185,7 +201,12 @@ pub(super) fn is_running() -> bool {
 
 enum RuntimeCommand {
     WakeRecovery,
-    PrefetchRegion(u64, uuid::Uuid, String),
+    PrefetchRegion(
+        u64,
+        uuid::Uuid,
+        String,
+        Option<std::sync::mpsc::SyncSender<bool>>,
+    ),
     Reconfigure {
         profile: Profile,
         deadline: Instant,
@@ -1439,17 +1460,18 @@ async fn handle_runtime_command(
     let status = &gate_context.snapshot;
     match command {
         RuntimeCommand::WakeRecovery => tunnel.request_recovery(),
-        RuntimeCommand::PrefetchRegion(revision, account, country) => {
+        RuntimeCommand::PrefetchRegion(revision, account, country, reply) => {
             let intent = PREFETCH_INTENT.lock().unwrap_or_else(|e| e.into_inner());
             if *intent == revision
                 && profile.id == account
                 && !gate_context.cancellation.is_cancelled()
             {
-                REGION_PREFETCH.get_or_init(Default::default).start(
+                REGION_PREFETCH.get_or_init(Default::default).start_checked(
                     account,
                     &country,
                     &gate_context.cache_dir,
                     tunnel.warp_internal_network(),
+                    reply,
                 );
             }
         }

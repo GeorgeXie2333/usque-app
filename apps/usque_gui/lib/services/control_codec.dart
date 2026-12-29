@@ -180,6 +180,7 @@ class ControlCodec {
       final payload = ControlPayloadWriter()
         ..boolean(1, region.enabled)
         ..boolean(5, region.direct);
+      if (region.strict) payload.boolean(6, true);
       if (region.country.isNotEmpty) payload.string(2, region.country);
       if (region.node case final node?) {
         payload.message(
@@ -915,6 +916,7 @@ Map<String, Object?> _decodeVpnGate(_ProtoReader reader, String kind) {
       3: ('node', 'settings'),
       4: ('custom', 'chain_settings'),
       5: ('direct', 'b'),
+      6: ('strict', 'b'),
     },
     'chain_settings': {
       1: ('enabled', 'b'),
@@ -3475,6 +3477,10 @@ Map<String, Object?> _decodeRegion(_ProtoReader reader) {
         region['retry_at_unix_ms'] = reader.varint(field);
       case 11:
         region['refreshing'] = reader.varint(field) != 0;
+      case 12:
+        region['stage'] = reader.string(field);
+      case 13:
+        region['dns_failed'] = reader.varint(field) != 0;
       default:
         reader.skip(field);
     }

@@ -130,6 +130,12 @@ impl H3Tunnel {
         self.driver.cancellation.clone()
     }
 
+    /// A strict regional check borrows this exact H3 carrier before its
+    /// application queues exist. It cannot detach or substitute the driver.
+    pub(crate) fn regional_io(&mut self) -> (&mut H3SendHalf, &mut H3ReceiveHalf) {
+        (&mut self.send, &mut self.receive)
+    }
+
     pub(crate) fn region_switched(&self) -> bool {
         self.relay.as_ref().is_some_and(|relay| relay.switched())
     }
@@ -496,7 +502,7 @@ pub(crate) async fn connect_h3_with_cancellation(
             }
             if matches!(
                 identity.region.as_deref(),
-                Some(crate::exit_region::RegionRoute::Relay(setup)) if setup.is_single_pass()
+                Some(crate::exit_region::RegionRoute::Relay(setup)) if setup.skip_retry()
             ) {
                 return Err(crate::exit_region::RegionError::HelperUnavailable.into());
             }
@@ -1368,6 +1374,9 @@ async fn drive_h3_actor(
                                 &incoming_tx,
                                 &mut incoming_batch,
                             )?;
+                            if let Some(relay) = &region_relay && connection.stats().recv > 0 {
+                                relay.quic_received();
+                            }
                             record_inbound_queue_drops(dropped, &mut inbound_queue_drop_count);
                             incoming_fairness
                                 .yield_once_if_blocked(

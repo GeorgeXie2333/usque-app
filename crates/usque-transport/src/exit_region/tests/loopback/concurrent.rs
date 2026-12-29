@@ -110,6 +110,7 @@ async fn the_first_of_three_migrations_wins_and_the_others_release_their_sockets
         };
         let mut profile = Profile {
             exit_region: Some(Box::new(ExitRegionSettings {
+                strict: false,
                 country: "US".into(),
                 enabled: true,
                 direct: false,

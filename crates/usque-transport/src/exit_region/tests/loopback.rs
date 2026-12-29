@@ -444,11 +444,14 @@ async fn smart_gate_retries_share_one_private_carrier_only_inside_a_live_round()
     let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let address = server.local_addr().unwrap();
     let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    // This peer accepts exactly one H3 connection.
+    // This peer accepts exactly one H3 connection. It forwards the inner
+    // QUIC Initial to a bound socket that deliberately never answers.
+    let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let target = silent.local_addr().unwrap();
     let _peer = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(single_peer(
         server,
         remote,
-        Service::Tunnel(relay, address),
+        Service::Tunnel(relay, target),
     )));
     let mut profile = Profile {
         ip_policy: usque_core::IpPolicy::Ipv4Only,
@@ -456,7 +459,7 @@ async fn smart_gate_retries_share_one_private_carrier_only_inside_a_live_round()
     };
     profile.endpoint.selection = usque_core::EndpointSelection::Custom;
     profile.endpoint.ipv4 = Ipv4Addr::LOCALHOST;
-    profile.endpoint.port = address.port();
+    profile.endpoint.port = target.port();
     profile.transport = TransportPolicy::Http3;
     let mut telemetry = ConnectionTelemetry::default();
     telemetry.region_race = true;
@@ -472,10 +475,23 @@ async fn smart_gate_retries_share_one_private_carrier_only_inside_a_live_round()
         source: "vpngate",
     };
     let mut slot = smart::GateUnderlay::default();
-    let private = attempt.private_profile();
+    let mut private = attempt.private_profile();
+    private.endpoint.port = address.port();
     let work = async {
         let first = slot.network(&attempt, &private).await.unwrap();
         let stamp = first.probe_generation().expect("connected first path");
+        let start = Instant::now();
+        let dial = attempt.dial_target(Helper::Tunnel(Box::new(first.clone()), None));
+        let result = tokio::time::timeout(Duration::from_secs(5), Box::pin(dial))
+            .await
+            .expect("a silent relay should not exhaust the endpoint race");
+        assert!(matches!(
+            result,
+            Err(TransportError::ExitRegion(RegionError::QuicSilent))
+        ));
+        assert!(start.elapsed() >= Duration::from_millis(2500));
+        assert!(silent.try_recv_from(&mut [0; 2048]).unwrap().0 >= 1200);
+        assert!(!attempt.cancel.is_cancelled());
         attempt.cancel = CancellationToken::new();
         let next = slot.network(&attempt, &private).await.unwrap();
         assert_eq!(next.probe_generation(), Some(stamp));
@@ -505,6 +521,11 @@ async fn smart_gate_retries_share_one_private_carrier_only_inside_a_live_round()
 /// peer requires the first packets via the relay and the rest via local UDP.
 #[tokio::test]
 async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
+    strict_trace("US", Ok(())).await;
+    strict_trace("JP", Err(RegionError::WrongCountry)).await;
+}
+
+async fn strict_trace(expected: &str, outcome: Result<(), RegionError>) {
     let Ok(outer) = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)).await else {
         panic!("IPv6 loopback is required for the nested H3 fixture")
     };
@@ -528,6 +549,7 @@ async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
         remote.clone(),
         Service::Tunnel(relay, target),
     )));
+    let answer = Arc::new(tokio::sync::Notify::new());
     let _b = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(single_peer(
         server,
         remote,
@@ -538,12 +560,13 @@ async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
                 country: "US",
                 ipv6: false,
                 served,
-                answer: Arc::default(),
+                answer: answer.clone(),
             }),
         ),
     )));
     let mut profile = Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
+            strict: false,
             country: "US".into(),
             enabled: true,
             direct: false,
@@ -551,6 +574,7 @@ async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
             custom: None,
         })),
         ip_policy: usque_core::IpPolicy::Ipv4Only,
+        warp_ipv4_only: true,
         ..Default::default()
     };
     profile.endpoint.selection = usque_core::EndpointSelection::Custom;
@@ -576,11 +600,18 @@ async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
         let target = Box::pin(attempt.dial_via_preset(&private, protector))
             .await
             .unwrap();
-        let accepted = attempt.admit(target);
+        let mut accepted = attempt.admit(target);
         assert_eq!(accepted.source, "ipv6");
         assert!(accepted.is_alive());
         // Nothing was asked about the exit yet.
         assert!(complete.try_recv().is_err());
+        answer.notify_one();
+        // The verification stack must borrow, not consume, the live tunnel.
+        assert_eq!(
+            strict::verify(&attempt, &mut accepted.connection, expected).await,
+            outcome
+        );
+        assert!(accepted.is_alive());
         accepted.shutdown().await;
     };
     tokio::time::timeout_at(
@@ -627,6 +658,7 @@ async fn serves_before_its_exit_is_known(route: Route, ipv6: bool) {
         };
         let mut profile = crate::DataPlaneRuntime::headless_profile(&Profile::default());
         profile.exit_region = Some(Box::new(ExitRegionSettings {
+            strict: false,
             country: String::new(),
             enabled: true,
             direct,

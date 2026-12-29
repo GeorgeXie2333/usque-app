@@ -400,11 +400,75 @@ impl ServerSummary {
     }
 }
 
+struct Observation {
+    directory: std::path::PathBuf,
+    id: String,
+    good: bool,
+    expires: std::time::Instant,
+}
+static RECENT: std::sync::Mutex<std::collections::VecDeque<Observation>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+impl CatalogueStore {
+    /// Applies only after normal public membership, configuration and
+    /// 24-hour validation. No endpoint or test result is written to disk.
+    pub fn observe_region_node(&self, id: &str, good: bool) {
+        let now = std::time::Instant::now();
+        let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        recent.retain(|o| o.expires > now && !(o.directory == self.directory && o.id == id));
+        if recent.len() >= 256 {
+            recent.pop_front();
+        }
+        recent.push_back(Observation {
+            directory: self.directory.clone(),
+            id: id.into(),
+            good,
+            expires: now + std::time::Duration::from_secs(if good { 900 } else { 180 }),
+        });
+    }
+
+    pub(super) fn clear_observations(&self) {
+        RECENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|o| o.directory != self.directory);
+    }
+
+    pub(super) fn ranked_nodes(
+        &self,
+        entries: impl IntoIterator<Item = Result<ServerSummary, DirectoryError>>,
+        country: &str,
+        excluded: &HashSet<String>,
+        now_ms: i64,
+    ) -> Result<Vec<ServerSummary>, DirectoryError> {
+        let now = std::time::Instant::now();
+        let recent = RECENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|o| o.directory == self.directory && o.expires > now)
+            .map(|o| (o.id.clone(), o.good))
+            .collect::<std::collections::HashMap<_, _>>();
+        select_ranked(entries, country, excluded, now_ms, &recent)
+    }
+}
+
+#[cfg(test)]
 pub(super) fn select_region_nodes(
     entries: impl IntoIterator<Item = Result<ServerSummary, DirectoryError>>,
     country: &str,
     excluded: &HashSet<String>,
     now_ms: i64,
+) -> Result<Vec<ServerSummary>, DirectoryError> {
+    select_ranked(entries, country, excluded, now_ms, &Default::default())
+}
+
+fn select_ranked(
+    entries: impl IntoIterator<Item = Result<ServerSummary, DirectoryError>>,
+    country: &str,
+    excluded: &HashSet<String>,
+    now_ms: i64,
+    recent: &std::collections::HashMap<String, bool>,
 ) -> Result<Vec<ServerSummary>, DirectoryError> {
     let mut servers = Vec::new();
     for entry in entries {
@@ -417,9 +481,27 @@ pub(super) fn select_region_nodes(
     // the same verified pool. Never use favorite or legacy-only entries.
     let advertised =
         |s: &ServerSummary| s.pool.as_ref().is_some_and(|m| m.present_in_latest_source);
+    let rank = |s: &ServerSummary| match recent.get(&s.id) {
+        Some(true) => 0,
+        None => 1,
+        Some(false) => 2,
+    };
+    // Use coarse age buckets to avoid letting tiny latency differences
+    // permanently favor an old probe. Cooling never removes the last option.
+    let age = |s: &ServerSummary| {
+        s.pool
+            .as_ref()
+            .and_then(|p| p.vpn_checked_at.as_deref())
+            .and_then(|time| timestamp(time).ok())
+            .map_or(i64::MAX, |checked| {
+                now_ms.saturating_sub(checked) / 7_200_000
+            })
+    };
     servers.sort_by(|a, b| {
-        advertised(b)
-            .cmp(&advertised(a))
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| advertised(b).cmp(&advertised(a)))
+            .then_with(|| age(a).cmp(&age(b)))
             .then_with(|| ListSort::Latency.compare(a, b))
     });
     let mut seen = HashSet::new();
@@ -465,7 +547,7 @@ impl CatalogueStore {
         };
         let now = crate::UtcTimestamp::now().timestamp_millis();
         let age = (now.max(0) as u64).saturating_sub(fetched) / 1000;
-        select_region_nodes(
+        self.ranked_nodes(
             pool.nodes.into_iter().map(|node| node.summary()),
             country,
             excluded,

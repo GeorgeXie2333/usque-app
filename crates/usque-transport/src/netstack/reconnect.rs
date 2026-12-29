@@ -23,7 +23,12 @@ pub(super) fn recover_smart(error: &TransportError, failure: &TransportFailure) 
     match error {
         TransportError::ExitRegion(reason) => matches!(
             reason,
-            RegionError::HelperUnavailable
+            RegionError::Configuration
+                | RegionError::QuicSilent
+                | RegionError::Migration
+                | RegionError::Handshake
+                | RegionError::Unverified
+                | RegionError::HelperUnavailable
                 | RegionError::DirectoryUnavailable
                 | RegionError::Timeout
                 | RegionError::WrongCountry

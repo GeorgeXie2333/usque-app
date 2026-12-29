@@ -960,6 +960,37 @@ async fn region_prefetch_only_reads_one_pinned_config_and_rechecks_revocation() 
         .unwrap()
         .unwrap();
     assert_eq!(peer.calls.load(Ordering::Relaxed), 1);
+    let candidate = store
+        .regional_plan("JP", &Default::default())
+        .unwrap()
+        .unwrap()
+        .0
+        .remove(0);
+    assert_eq!(candidate.summary().id, node.id);
+    peer.tunneled = false;
+    assert!(
+        downloader
+            .prepare_region_candidate(&candidate, "JP", &peer, &cancel)
+            .await
+            .is_err()
+    );
+    peer.tunneled = true;
+    assert!(
+        downloader
+            .prepare_region_candidate(&candidate, "DE", &peer, &cancel)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        downloader
+            .prepare_region_candidate(&candidate, "JP", &peer, &cancel)
+            .await
+            .unwrap()
+            .remote
+            .ip(),
+        node.ip
+    );
+    assert_eq!(peer.calls.load(Ordering::Relaxed), 2);
     assert_eq!(
         warm.into_current(&store, &node, "JP").unwrap().remote.ip(),
         node.ip
@@ -989,8 +1020,20 @@ async fn region_prefetch_only_reads_one_pinned_config_and_rechecks_revocation() 
         warm.into_current(&store, &node, "JP"),
         Err(DirectoryError::StaleSelection)
     ));
+    assert!(matches!(
+        downloader
+            .prepare_region_candidate(&candidate, "JP", &peer, &cancel)
+            .await,
+        Err(DirectoryError::StaleSelection)
+    ));
     store.save_pool(&pool, 44, RAW_URL, false).unwrap();
     peer.bytes[0] ^= 1;
+    assert!(
+        downloader
+            .prepare_region_candidate(&candidate, "JP", &peer, &cancel)
+            .await
+            .is_err()
+    );
     assert!(
         downloader
             .prefetch_region_node("JP", &peer, &cancel)
@@ -1005,7 +1048,13 @@ async fn region_prefetch_only_reads_one_pinned_config_and_rechecks_revocation() 
             .unwrap()
             .is_none()
     );
-    assert_eq!(peer.calls.load(Ordering::Relaxed), 3);
+    assert!(matches!(
+        downloader
+            .prepare_region_candidate(&candidate, "JP", &peer, &cancel)
+            .await,
+        Err(DirectoryError::Cancelled)
+    ));
+    assert_eq!(peer.calls.load(Ordering::Relaxed), 6);
 }
 
 #[test]
@@ -1189,4 +1238,35 @@ fn regional_auto_uses_recent_verified_us_and_vn_servers_missing_from_the_latest_
         assert_eq!(selected[0].id, format!("{code}-{count}"));
         assert_eq!(selected[1].id, format!("{code}-1"));
     }
+}
+
+#[test]
+fn local_outcomes_sort_before_the_limit_but_never_override_eligibility() {
+    let (jp, now) = verified_japanese_server();
+    let root = tempfile::tempdir().unwrap();
+    let store = CatalogueStore::new(root.path());
+    let mut servers: Vec<_> = (1..=7)
+        .map(|i| {
+            let mut node = jp.clone();
+            node.ip = [192, 0, 2, i].into();
+            node.id = format!("node-{i}");
+            node.pool.as_mut().unwrap().vpn_https_ms = Some(i.into());
+            node
+        })
+        .collect();
+    let rank = |s: &[ServerSummary]| {
+        store
+            .ranked_nodes(s.iter().cloned().map(Ok), "JP", &HashSet::new(), now)
+            .unwrap()
+    };
+    store.observe_region_node("node-1", false);
+    store.observe_region_node("node-7", true);
+    let selected = rank(&servers);
+    assert_eq!(selected[0].id, "node-7");
+    assert!(!selected.iter().any(|s| s.id == "node-1"));
+    assert_eq!(rank(&servers[..1]).len(), 1);
+    servers[6].pool.as_mut().unwrap().vpn_status = VpnProbeStatus::Failed;
+    assert_eq!(rank(&servers)[0].id, "node-2");
+    store.clear_observations();
+    assert_eq!(rank(&servers)[0].id, "node-1");
 }

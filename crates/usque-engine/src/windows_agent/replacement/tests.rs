@@ -56,6 +56,7 @@ fn regional_handoff_preserves_warp_plan_and_requires_its_exact_guard() {
     let api = ["198.51.100.10:443".parse().unwrap()];
     for preset in usque_core::EndpointPresetRegion::ALL {
         profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+            strict: false,
             enabled: true,
             country: preset.as_str().to_ascii_uppercase(),
             node: None,
@@ -120,6 +121,7 @@ async fn manual_handoff_requests_physical_permissions_only_for_direct_access() {
     let api = ["198.51.100.10:443".parse().unwrap()];
     for direct in [false, true] {
         profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+            strict: false,
             enabled: true,
             country: String::new(),
             node: None,

@@ -1063,6 +1063,13 @@ class MethodChannelEngineClient
     await _invoke<Object?>('vpnGateNode', request.toMap());
   }
 
+  Future<bool> checkGateRegion(VpnGateNodeRequest request) async =>
+      await _invoke<bool>('vpnGateNode', {
+        ...request.toMap(),
+        'preflight': true,
+      }) ==
+      true;
+
   @override
   Future<NetworkSettingsState> saveNetworkSettings(
     String operationId,

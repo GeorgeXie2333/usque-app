@@ -194,6 +194,13 @@ class UsqueVpnService : VpnService() {
 
     private val nativeStopLogContexts = ConcurrentHashMap<Long, ServiceLogContext>()
     private val snapshotState = ServiceSnapshotState()
+    private val regionSystemDns by lazy {
+        RegionSystemDns(
+            mainHandler,
+            statusExecutor,
+            setOf(InetAddress.getByName(SPLIT_DNS_IPV4), InetAddress.getByName(SPLIT_DNS_IPV6)),
+        )
+    }
     private val snapshotPublisher =
         ServiceSnapshotPublisher(
             observeSettings = ::observeNetworkSettings,
@@ -1863,6 +1870,7 @@ class UsqueVpnService : VpnService() {
             if (!isCurrent(generation)) return
             postPhase(generation, "connectingH3", null)
             val proxyPassword = loadProxyPassword(profile.id, profileJson)
+            val progress = watchRegionStartup(generation, profileJson)
             val startResult =
                 try {
                     val nativeProfile = ContinuousConnectionIntent.native(profileJson, recovering)
@@ -1878,6 +1886,7 @@ class UsqueVpnService : VpnService() {
                         )
                     }
                 } finally {
+                    progress?.invoke()
                     proxyPassword.fill(0)
                 }
             if (startResult != NativeEngine.OK) {
@@ -1995,6 +2004,7 @@ class UsqueVpnService : VpnService() {
             }
             postPhase(generation, "connectingH3", null)
             val proxyPassword = loadProxyPassword(profileId, profileJson)
+            val progress = watchRegionStartup(generation, profileJson)
             val result =
                 try {
                     NativeEngine.startProxy(
@@ -2004,6 +2014,7 @@ class UsqueVpnService : VpnService() {
                         this,
                     )
                 } finally {
+                    progress?.invoke()
                     proxyPassword.fill(0)
                 }
             if (result != NativeEngine.OK) {
@@ -3427,6 +3438,45 @@ class UsqueVpnService : VpnService() {
         }
     }
 
+    // Native start can block for the whole search. Publish only validated
+    // regional progress here. Startup retains phase, TUN and failure ownership.
+    private fun watchRegionStartup(
+        generation: Long,
+        profileJson: String,
+    ): (() -> Unit)? {
+        if (JSONObject(profileJson).optJSONObject("exit_region")?.optBoolean("enabled") != true) return null
+        val active = AtomicBoolean(true)
+        val task =
+            statusExecutor.scheduleWithFixedDelay(
+                {
+                    if (active.get() && isCurrent(generation)) {
+                        val progress =
+                            runCatching {
+                                val raw = NativeEngine.snapshot() ?: return@runCatching null
+                                RegionStatusFields.encode(JSONObject(raw).optJSONObject("region"))
+                            }.getOrNull()
+                        if (progress != null) {
+                            mainHandler.post {
+                                if (active.get() && isCurrent(generation) && !nativeRuntimeActive.get() &&
+                                    snapshotState.phase == "connectingH3" && snapshotState.regionJson != progress
+                                ) {
+                                    snapshotState.regionJson = progress
+                                    publishSnapshot()
+                                }
+                            }
+                        }
+                    }
+                },
+                100,
+                250,
+                TimeUnit.MILLISECONDS,
+            )
+        return {
+            active.set(false)
+            task.cancel(false)
+        }
+    }
+
     private fun refreshNativeSnapshot() {
         if (destroyed || !nativeRuntimeActive.get()) return
         statusExecutor.execute(::refreshNativeSnapshotInBackground)
@@ -3537,7 +3587,45 @@ class UsqueVpnService : VpnService() {
             updateNotification()
             notifyTileStateChanged()
         }
+        observeRegionDns(tunnelEnabled)
         publishObservedSnapshot()
+    }
+
+    private fun observeRegionDns(tunnelEnabled: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val profile = activeProfileJson.get()
+        val region = RegionStatusFields.decode(snapshotState.regionJson)
+        if (!tunnelEnabled || profile == null || snapshotState.phase != "connected" ||
+            region?.get("stage") != "verified" || region["target_country"] == "" ||
+            region["target_country"] != region["verified_country"] || tunnel.get() == null
+        ) {
+            if (snapshotState.systemDns.isNotEmpty()) snapshotState.systemDns = ""
+            regionSystemDns.cancel()
+            return
+        }
+        val key =
+            RegionSystemDns.Session(
+                connectionGeneration.get(),
+                networkMonitor.generation(),
+                snapshotState.reconnectCount,
+                (region["deadline_unix_ms"] as Number).toLong(),
+            )
+        regionSystemDns.observe(
+            key,
+            profile,
+            getSystemService(ConnectivityManager::class.java),
+            current = {
+                isCurrent(key.generation) && key.network == networkMonitor.generation() &&
+                    key.reconnects == snapshotState.reconnectCount && snapshotState.phase == "connected" &&
+                    activeProfileJson.get() === profile && nativeRuntimeActive.get() && tunnel.get() != null
+            },
+            publish = { value ->
+                if (snapshotState.systemDns != value) {
+                    snapshotState.systemDns = value
+                    publishSnapshot()
+                }
+            },
+        )
     }
 
     private fun postPhase(
@@ -3909,6 +3997,8 @@ class UsqueVpnService : VpnService() {
 
     /** A late registration must never replay the retiring session's applied settings. */
     private fun advanceConnectionGeneration(): Long {
+        regionSystemDns.cancel()
+        snapshotState.systemDns = ""
         settingsPublication.clear()
         return connectionGeneration.incrementAndGet()
     }

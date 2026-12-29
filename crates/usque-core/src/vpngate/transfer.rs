@@ -15,6 +15,58 @@ struct Transfer {
     countries: Option<Vec<u8>>,
 }
 
+/// One entry from a verified Smart shortlist. Carry the pinned configuration
+/// descriptor through the dial, without retaining or reloading the full pool.
+pub struct RegionCandidate {
+    summary: ServerSummary,
+    node: super::pool::PoolServer,
+    commit: String,
+}
+
+impl RegionCandidate {
+    pub fn summary(&self) -> &ServerSummary {
+        &self.summary
+    }
+}
+
+impl CatalogueStore {
+    pub fn regional_plan(
+        &self,
+        country: &str,
+        excluded: &HashSet<String>,
+    ) -> Result<Option<(Vec<RegionCandidate>, u64)>, DirectoryError> {
+        let Some((pool, fetched, ..)) = self.load_pool()? else {
+            return Ok(None);
+        };
+        let now = crate::UtcTimestamp::now().timestamp_millis();
+        let nodes = self.ranked_nodes(
+            pool.nodes
+                .iter()
+                .filter(|n| n.wire.country_code.as_deref() == Some(country))
+                .map(|n| n.summary()),
+            country,
+            excluded,
+            now,
+        )?;
+        let mut plan = Vec::with_capacity(nodes.len());
+        for summary in nodes {
+            let selection = Selection {
+                server_id: summary.id.clone(),
+                config_sha256: summary.config_sha256.clone(),
+            };
+            plan.push(RegionCandidate {
+                node: pool.selected(&selection)?.clone(),
+                summary,
+                commit: pool.index.data_commit.clone(),
+            });
+        }
+        Ok(Some((
+            plan,
+            (now.max(0) as u64).saturating_sub(fetched) / 1000,
+        )))
+    }
+}
+
 /// A short-lived Smart candidate. It owns no prepared/favorite reference and
 /// cannot be used as a profile without checking the current public pool.
 pub struct PrefetchedRegionNode {
@@ -23,6 +75,17 @@ pub struct PrefetchedRegionNode {
 }
 
 impl PrefetchedRegionNode {
+    /// Only a validated public TCP endpoint can be checked before switching.
+    /// UDP readiness is determined by the real session, never a TCP test.
+    pub fn tcp_endpoint(&self) -> Option<std::net::SocketAddr> {
+        (self.profile.protocol == crate::chain_exit::ChainProtocol::OpenvpnTcp)
+            .then_some(self.profile.remote)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.summary.id
+    }
+
     pub fn into_current(
         self,
         store: &CatalogueStore,
@@ -83,41 +146,106 @@ impl DirectoryDownloader {
             let Some((pool, _, _, skip_raw)) = store.load_pool()? else {
                 return Ok(None);
             };
-            let first = super::pool::select_region_nodes(
-                pool.nodes
-                    .iter()
-                    .filter(|n| n.wire.country_code.as_deref() == Some(&country))
-                    .map(|n| n.summary()),
-                &country,
-                &HashSet::new(),
-                crate::UtcTimestamp::now().timestamp_millis(),
-            )?
-            .into_iter()
-            .next();
+            let first = store
+                .ranked_nodes(
+                    pool.nodes
+                        .iter()
+                        .filter(|n| n.wire.country_code.as_deref() == Some(&country))
+                        .map(|n| n.summary()),
+                    &country,
+                    &HashSet::new(),
+                    crate::UtcTimestamp::now().timestamp_millis(),
+                )?
+                .into_iter()
+                .next();
             let Some(node) = first else { return Ok(None) };
             let selection = Selection {
                 server_id: node.id,
                 config_sha256: node.config_sha256,
             };
-            if store.local_node(&selection).is_ok() {
-                return Ok(None);
-            }
+            // A cached configuration still needs the same reachability
+            // check. It can only be used for the selected, verified entry.
+            let cached = store
+                .local_node(&selection)
+                .ok()
+                .and_then(|local| store.validate_node(&local).ok())
+                .filter(|(summary, _)| summary.ip == node.ip && summary.protocol == node.protocol)
+                .map(|(_, profile)| profile);
             // Do not retain the whole directory across the network await.
             let node = pool.selected(&selection)?.clone();
-            Ok::<_, DirectoryError>(Some((node, pool.index.data_commit, skip_raw)))
+            Ok::<_, DirectoryError>(Some((node, pool.index.data_commit, skip_raw, cached)))
         })
         .await
         .map_err(|_| DirectoryError::CacheIo)??;
-        let Some((node, commit, mut skip_raw)) = selected else {
+        let Some((node, commit, mut skip_raw, cached)) = selected else {
             return Ok(None);
         };
         if cancel.is_cancelled() {
             return Err(DirectoryError::Cancelled);
         }
-        let (summary, profile) = self
-            .memory_configuration(&node, &commit, http, &mut skip_raw, cancel)
-            .await?;
+        let (summary, profile) = match cached {
+            Some(profile) => (node.summary()?, profile),
+            None => {
+                self.memory_configuration(&node, &commit, http, &mut skip_raw, cancel)
+                    .await?
+            }
+        };
         Ok(Some(PrefetchedRegionNode { summary, profile }))
+    }
+
+    /// Smart workers have an existing private WARP session. Download once,
+    /// in memory, without the UI draft's disk writes or same-route fallback.
+    /// Revalidate public membership after I/O, off the packet executor.
+    pub async fn prepare_region_candidate(
+        &self,
+        candidate: &RegionCandidate,
+        country: &str,
+        http: &dyn CatalogueHttp,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedProfile, DirectoryError> {
+        if cancel.is_cancelled() {
+            return Err(DirectoryError::Cancelled);
+        }
+        if !http.tunneled() || candidate.summary.country_code.as_deref() != Some(country) {
+            return Err(DirectoryError::StaleSelection);
+        }
+        let selection = Selection {
+            server_id: candidate.summary.id.clone(),
+            config_sha256: candidate.summary.config_sha256.clone(),
+        };
+        let store = self.store.clone();
+        let cached = tokio::task::spawn_blocking(move || {
+            store
+                .local_node(&selection)
+                .ok()
+                .and_then(|node| store.validate_node(&node).ok())
+        })
+        .await
+        .map_err(|_| DirectoryError::CacheIo)?;
+        let (summary, profile) = match cached {
+            Some(prepared) => prepared,
+            None => {
+                let mut skip_raw = true;
+                self.memory_configuration(
+                    &candidate.node,
+                    &candidate.commit,
+                    http,
+                    &mut skip_raw,
+                    cancel,
+                )
+                .await?
+            }
+        };
+        let store = self.store.clone();
+        let current = candidate.summary.clone();
+        let country = country.to_owned();
+        tokio::task::spawn_blocking(move || store.check_region_node(&current, &summary, &country))
+            .await
+            .map_err(|_| DirectoryError::CacheIo)??;
+        if cancel.is_cancelled() {
+            return Err(DirectoryError::Cancelled);
+        }
+        Ok(profile)
     }
 
     pub fn node_progress(&self) -> NodeProgress {

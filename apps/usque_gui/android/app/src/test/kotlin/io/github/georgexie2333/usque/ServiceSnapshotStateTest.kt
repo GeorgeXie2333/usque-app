@@ -246,6 +246,11 @@ class ServiceSnapshotStateTest {
         snapshot.applyNativeSnapshot(JSONObject().put("phase", "connecting_h3").put("region", region()))
         val decoded = RegionStatusFields.decode(snapshot.wireEntries(platform())[key] as String)!!
         assertEquals(true, decoded["searching"])
+        assertNull(RegionStatusFields.status(region().put("stage", "untrusted")))
+        assertNull(RegionStatusFields.status(region().put("dns_failed", "yes")))
+        val checking = RegionStatusFields.status(region().put("stage", "quic"))!!
+        assertEquals("quic", checking["stage"])
+        assertEquals(false, checking["dns_failed"])
         assertEquals("JP", decoded["target_country"])
         assertEquals(2, decoded["attempts"])
         assertEquals(5, decoded["max_attempts"])
@@ -256,6 +261,14 @@ class ServiceSnapshotStateTest {
         val connected = RegionStatusFields.decode(snapshot.wireEntries(platform())[key] as String)!!
         assertEquals("JP", connected["verified_country"])
         assertEquals("proton", connected["source"])
+        snapshot.systemDns = "failed"
+        val warned = RegionStatusFields.decode(snapshot.wireEntries(platform())[key] as String)!!
+        assertEquals("failed", warned["system_dns"])
+        assertEquals(false, warned["dns_failed"])
+        assertEquals("JP", warned["verified_country"])
+        assertNull(RegionStatusFields.status(region().put("system_dns", "invalid")))
+        snapshot.reset("connectingH3")
+        assertEquals("", snapshot.systemDns)
         val smart =
             region()
                 .put("sources", JSONArray(listOf("proton", "firefox", "vpngate")))

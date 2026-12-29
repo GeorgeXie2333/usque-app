@@ -7100,6 +7100,7 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
                     ));
                 }
                 let region = usque_core::exit_region::ExitRegionSettings {
+                    strict: r.strict,
                     enabled: r.enabled,
                     country: r.country,
                     node: vpngate::settings_from_proto(r.node)?.selection,
@@ -7266,6 +7267,7 @@ pub(crate) fn profile_to_proto(profile: &Profile) -> v1::Profile {
             .exit_region
             .as_ref()
             .map(|r| v1::ExitRegionSettings {
+                strict: r.strict,
                 enabled: r.enabled,
                 country: r.country.clone(),
                 node: r.node.as_ref().map(|s| v1::VpnGateSettings {
@@ -7681,6 +7683,8 @@ fn region_to_proto(region: &usque_transport::RegionProgress) -> v1::RegionStatus
             .map(|source| (*source).to_owned())
             .collect(),
         verified_country: region.verified_country.clone(),
+        stage: region.stage.to_owned(),
+        dns_failed: region.dns_failed,
         source: region.source.to_owned(),
         recovery_round: region.recovery.round,
         retry_at_unix_ms: region.recovery.retry_at_unix_ms,

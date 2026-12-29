@@ -80,6 +80,7 @@ enum StartupAttempt {
     /// One of several nodes. Its failure belongs to the caller's round and is
     /// never published as an error of the chain.
     Node,
+    Region,
     Authentication(u8),
     WarpWireguard(usize),
 }
@@ -176,9 +177,10 @@ where
 async fn until_ready(
     mut ready: oneshot::Receiver<Startup>,
     mut reply: watch::Receiver<bool>,
+    silence: Duration,
     deadline: Instant,
 ) -> Result<Result<Startup, oneshot::error::RecvError>, tokio::time::error::Elapsed> {
-    let first_reply = deadline.min(Instant::now() + FIRST_REPLY_TIMEOUT);
+    let first_reply = deadline.min(Instant::now() + silence);
     tokio::select! {
         biased;
         result = &mut ready => return Ok(result),
@@ -387,6 +389,24 @@ impl GateDriver {
                 retried = true;
                 *profile = saved.clone();
             }
+        }
+        if helper_country.is_some_and(|country| !country.is_empty()) && profile.custom.is_none() {
+            // A Smart VPN Gate lane has other candidates. Never repeat an
+            // authentication or dial failure on the same volunteer.
+            return Self::start_attempt(
+                profile,
+                warp,
+                telemetry,
+                watch::channel(GateStatus::default()).0,
+                cancel,
+                StartupAttempt::Region,
+                None,
+                deadline,
+                None,
+                #[cfg(feature = "wireguard")]
+                None,
+            )
+            .await;
         }
         Self::start_unmanaged(profile, warp, telemetry, status, cancel, deadline).await
     }
@@ -744,7 +764,7 @@ impl GateDriver {
                 }
                 return Err(TransportError::TunnelClosed);
             }
-            result = until_ready(ready_rx, reply, deadline) => result,
+            result = until_ready(ready_rx, reply, if startup_attempt == StartupAttempt::Region { Duration::from_secs(4) } else { FIRST_REPLY_TIMEOUT }, deadline) => result,
         };
         match result {
             Ok(Ok(Ok((runtime, network)))) => {
@@ -1964,7 +1984,12 @@ mod tests {
                 replied.send_replace(answers);
             };
             let (result, ()) = tokio::join!(
-                until_ready(waiting, reply, started + Duration::from_secs(35)),
+                until_ready(
+                    waiting,
+                    reply,
+                    FIRST_REPLY_TIMEOUT,
+                    started + Duration::from_secs(35)
+                ),
                 answer
             );
             assert!(result.is_err());
@@ -1975,7 +2000,13 @@ mod tests {
         let (replied, reply) = watch::channel(false);
         drop(replied);
         assert!(ready.send(Err(GateFailure::Authentication)).is_ok());
-        let result = until_ready(waiting, reply, Instant::now() + Duration::from_secs(35)).await;
+        let result = until_ready(
+            waiting,
+            reply,
+            FIRST_REPLY_TIMEOUT,
+            Instant::now() + Duration::from_secs(35),
+        )
+        .await;
         assert!(matches!(result, Ok(Ok(Err(GateFailure::Authentication)))));
     }
 

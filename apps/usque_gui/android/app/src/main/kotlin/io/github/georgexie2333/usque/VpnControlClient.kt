@@ -508,6 +508,11 @@ internal class VpnControlClient(
             }
             return
         }
+        if (request.json?.let { JSONObject(it).optBoolean("preflight") } == true) {
+            val reachable = json?.let { runCatching { JSONObject(it).opt("reachable") == true }.getOrDefault(false) }
+            request.result.success(reachable == true)
+            return
+        }
         val parsed = json?.let { runCatching { VpnGateFields.directory(it) }.getOrNull() }
         if (parsed == null) {
             request.result.error(error ?: "VPN_GATE_UNAVAILABLE", "The catalogue request failed.", null)

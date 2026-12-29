@@ -39,7 +39,43 @@ impl Helper {
 /// through this helper before any of its accepted paths switch to local UDP.
 pub(crate) struct Setup {
     helper: Helper,
+    pub(super) gate: Option<Arc<GateHandshake>>,
     observation: Option<Arc<ManualObservation>>,
+}
+
+/// All staggered WARP endpoint dials on one Smart helper share a
+/// single first-response window. Retransmits never restart the clock.
+#[derive(Default)]
+pub(super) struct GateHandshake {
+    sent: CancellationToken,
+    received: CancellationToken,
+    accepted: CancellationToken,
+}
+
+impl GateHandshake {
+    pub(super) async fn timeout(&self, telemetry: &ConnectionTelemetry) -> RegionError {
+        if tokio::time::timeout(Duration::from_secs(4), self.sent.cancelled())
+            .await
+            .is_err()
+        {
+            return RegionError::HelperUnavailable;
+        }
+        if tokio::time::timeout(Duration::from_millis(2500), self.received.cancelled())
+            .await
+            .is_err()
+        {
+            return RegionError::QuicSilent;
+        }
+        if tokio::time::timeout(Duration::from_secs(6), self.accepted.cancelled())
+            .await
+            .is_err()
+        {
+            return RegionError::Handshake;
+        }
+        telemetry.region_stage("migration");
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        RegionError::Migration
+    }
 }
 
 #[derive(Default)]
@@ -52,6 +88,7 @@ impl Setup {
     pub(super) fn new(helper: Helper, manual: bool) -> Self {
         Self {
             helper,
+            gate: None,
             observation: manual.then(Arc::default),
         }
     }
@@ -80,6 +117,10 @@ impl Setup {
         .unwrap_or_default();
         check.measured.cancel();
         Some(country)
+    }
+
+    pub(crate) fn skip_retry(&self) -> bool {
+        self.gate.is_some() || self.is_single_pass()
     }
 
     pub(crate) fn is_single_pass(&self) -> bool {
@@ -165,6 +206,7 @@ impl Setup {
             Ok::<_, DialError>(OpenOutcome::Ready(Arc::new(Relay {
                 peer,
                 single_pass,
+                gate: self.gate.clone(),
                 channel: RwLock::new(Some(channel)),
                 observation: self.observation.clone(),
                 switching: CancellationToken::new(),
@@ -238,6 +280,7 @@ impl Channel {
 pub(crate) struct Relay {
     pub(crate) peer: SocketAddr,
     single_pass: bool,
+    gate: Option<Arc<GateHandshake>>,
     channel: RwLock<Option<Channel>>,
     observation: Option<Arc<ManualObservation>>,
     switching: CancellationToken,
@@ -245,6 +288,12 @@ pub(crate) struct Relay {
 }
 
 impl Relay {
+    pub(crate) fn quic_received(&self) {
+        if let Some(gate) = &self.gate {
+            gate.received.cancel();
+        }
+    }
+
     pub(crate) fn is_single_pass(&self) -> bool {
         self.single_pass
     }
@@ -266,6 +315,9 @@ impl Relay {
                 _ = cancel.cancelled() => return Err(TransportError::TunnelClosed),
                 _ = check.measured.cancelled() => {}
             }
+        }
+        if let Some(gate) = &self.gate {
+            gate.accepted.cancel();
         }
         self.switching.cancel();
         let mut guard = self.channel.write().await;
@@ -307,7 +359,11 @@ impl Relay {
                 biased;
                 _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
                 _ = self.switching.cancelled() => {},
-                result = channel.send(peer, payload) => return result.map(|_| true).map_err(|_| io::ErrorKind::BrokenPipe.into()),
+                result = channel.send(peer, payload) => {
+                    result.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                    if let Some(gate) = &self.gate { gate.sent.cancel(); }
+                    return Ok(true);
+                },
             }
         }
         self.wait_for_switch(cancel).await?;
@@ -350,5 +406,43 @@ impl Relay {
         }
         self.wait_for_switch(cancel).await?;
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn silence_budget_is_shared_and_retransmits_do_not_restart_it() {
+        let w = GateHandshake::default();
+        let telemetry = ConnectionTelemetry::default();
+        w.sent.cancel();
+        let start = Instant::now();
+        let retry = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            w.sent.cancel();
+        };
+        let (result, ()) = tokio::join!(w.timeout(&telemetry), retry);
+        assert_eq!(result, RegionError::QuicSilent);
+        assert_eq!(start.elapsed(), Duration::from_millis(2500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_received_handshake_gets_its_own_budget() {
+        let w = GateHandshake::default();
+        w.sent.cancel();
+        w.received.cancel();
+        let start = Instant::now();
+        assert_eq!(
+            w.timeout(&ConnectionTelemetry::default()).await,
+            RegionError::Handshake
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(6));
+        w.accepted.cancel();
+        assert_eq!(
+            w.timeout(&ConnectionTelemetry::default()).await,
+            RegionError::Migration
+        );
     }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -227,6 +228,23 @@ class _ExitPickerState extends State<_ExitPicker> {
   );
   final _search = TextEditingController();
   final _firstResult = GlobalKey();
+  final _searchRow = GlobalKey();
+  double _inset = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = MediaQuery.viewInsetsOf(context).bottom;
+    if (widget.inSheet && next > 0 && _inset != next) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final field = _searchRow.currentContext;
+        if (field != null) unawaited(Scrollable.ensureVisible(field));
+      });
+    }
+    _inset = next;
+  }
+
   UsqueProfile get _profile {
     final base = app.activeProfile;
     if (!widget.group) return base;
@@ -358,7 +376,11 @@ class _ExitPickerState extends State<_ExitPicker> {
   }
 
   void _pick(Object choice) {
-    if (!widget.group && choice is RegionExit && choice.region.automatic) {
+    if (!widget.group &&
+        choice is RegionExit &&
+        choice.region.automatic &&
+        (choice.gateCount == null ||
+            defaultTargetPlatform != TargetPlatform.android)) {
       unawaited(_sources.prefetch(choice.region.country));
     }
     Navigator.of(context).pop<Object>(choice);
@@ -529,13 +551,16 @@ class _ExitPickerState extends State<_ExitPicker> {
   Widget _sized(Widget body) {
     final height = MediaQuery.sizeOf(context).height;
     if (widget.inSheet) {
-      return SafeArea(
-        top: false,
-        child: SizedBox(
-          height: height * 0.78,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: body,
+      return Padding(
+        padding: EdgeInsets.only(bottom: _inset),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: height * 0.78,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: body,
+            ),
           ),
         ),
       );
@@ -633,11 +658,24 @@ class _ExitPickerState extends State<_ExitPicker> {
   }
 
   Widget _searchField(AppStrings s) => Padding(
+    key: _searchRow,
     padding: const EdgeInsets.symmetric(vertical: 4),
     child: tvTextFormField(
       key: const ValueKey('exit-picker-search'),
       controller: _search,
       onChanged: _filterCountries,
+      onFieldSubmitted: (text) {
+        final code = text.trim().toUpperCase();
+        if (_side != _Side.warp ||
+            app.networkShortcutsLocked ||
+            code.length != 2 ||
+            _sources.totals()[code] == null ||
+            _profile.exitRegion?.enabled == true &&
+                _profile.exitRegion?.country == code) {
+          return;
+        }
+        _chooseCountry(code);
+      },
       decoration: InputDecoration(
         isDense: true,
         prefixIcon: const Icon(LucideIcons.search, size: 18),
@@ -661,6 +699,20 @@ class _ExitPickerState extends State<_ExitPicker> {
     return [inUse, ...ranked.where((code) => code != inUse)];
   }
 
+  void _chooseCountry(String code) {
+    _pick(
+      RegionExit(
+        ExitRegionSettings(
+          country: code,
+          strict: !widget.group && _profile.exitRegion?.strict == true,
+        ),
+        gateCount: _sources.gateOnly(code)
+            ? _sources.gateCountries[code]
+            : null,
+      ),
+    );
+  }
+
   List<Widget> _warpRows(AppStrings s, bool locked) {
     final profile = _profile;
     final mode = exitMode(profile);
@@ -677,12 +729,16 @@ class _ExitPickerState extends State<_ExitPicker> {
         ),
         title: s.countryName(code),
         value: available
-            ? s.get('region_servers_count').replaceAll('{n}', '${counts[code]}')
+            ? counts[code] == 1
+                  ? s.get('region_single')
+                  : s
+                        .get('region_servers_count')
+                        .replaceAll('{n}', '${counts[code]}')
             : s.get('region_none_now'),
         selected: code == target,
         onTap: locked || !available || code == target
             ? null
-            : () => _pick(RegionExit(ExitRegionSettings(country: code))),
+            : () => _chooseCountry(code),
       );
     }
 

@@ -276,6 +276,8 @@ pub struct RegionRecovery {
 /// credentials or accounts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegionProgress {
+    pub stage: &'static str,
+    pub dns_failed: bool,
     /// A round is looking for a helper that can open the connection.
     pub searching: bool,
     /// Smart target. Empty for a manual helper.
@@ -425,6 +427,8 @@ impl ConnectionTelemetry {
             recovery.proton_candidates = 0;
             recovery.gate_candidates = 0;
             *region = Some(RegionProgress {
+                stage: "",
+                dns_failed: false,
                 recovery,
                 searching: true,
                 target_country: target_country.unwrap_or_default().to_owned(),
@@ -462,6 +466,51 @@ impl ConnectionTelemetry {
         });
     }
 
+    pub(crate) fn region_stage(&self, stage: &'static str) {
+        self.update_region(|status| {
+            if let Some(region) = status.as_mut().filter(|s| s.searching) {
+                region.stage = stage;
+            }
+        });
+    }
+
+    pub(crate) fn region_gate_count(&self, count: usize) {
+        self.update_region(|status| {
+            if let Some(region) = status
+                .as_mut()
+                .filter(|s| s.searching && s.sources == ["vpngate"])
+            {
+                region.max_attempts = (count as u32)
+                    .max(1)
+                    .min(region.max_attempts)
+                    .max(region.attempts);
+            }
+        });
+    }
+
+    pub(crate) fn region_dns(&self, failed: bool) {
+        self.update_region(|status| {
+            if let Some(region) = status
+                .as_mut()
+                .filter(|s| !s.searching && !s.source.is_empty())
+            {
+                region.dns_failed = failed;
+            }
+        });
+    }
+
+    pub(crate) fn region_health(&self, stage: &'static str, dns_failed: bool) {
+        self.update_region(|status| {
+            if let Some(region) = status
+                .as_mut()
+                .filter(|s| !s.searching && !s.source.is_empty())
+            {
+                region.stage = stage;
+                region.dns_failed = dns_failed;
+            }
+        });
+    }
+
     pub(crate) fn region_attempt_started(&self) {
         self.update_region(|region| {
             if let Some(region) = region.as_mut().filter(|r| r.searching) {
@@ -483,6 +532,7 @@ impl ConnectionTelemetry {
                 }
                 if let Some(source) = admitted {
                     region.source = source;
+                    region.stage = "verify";
                 }
             }
         });

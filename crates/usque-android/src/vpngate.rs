@@ -148,6 +148,8 @@ pub(crate) struct Request {
     #[serde(default)]
     expected_source_epoch: String,
     #[serde(default)]
+    preflight: bool,
+    #[serde(default)]
     account_id: String,
     #[serde(flatten)]
     query: ListQuery,
@@ -193,6 +195,11 @@ pub(crate) fn parse_request(json: &str) -> Result<Request, String> {
         );
     }
     if request.command != "chain_profile" && json.len() > 4096 {
+        return Err("VPN_GATE_REQUEST_INVALID".into());
+    }
+    if request.preflight
+        && (request.command != "node" || request.node.action != NodeAction::PrefetchRegion)
+    {
         return Err("VPN_GATE_REQUEST_INVALID".into());
     }
     if request.command == "node" {
@@ -259,8 +266,14 @@ pub(crate) fn command(
             return Err("VPN_GATE_OWNER_STALE".into());
         }
         #[cfg(target_os = "android")]
+        if request.preflight {
+            drop(_epoch_guard);
+            let reachable = crate::android_runtime::check_region(account, country);
+            return Ok(json!({"reachable":reachable}).to_string());
+        }
+        #[cfg(target_os = "android")]
         crate::android_runtime::start_region_prefetch(account, country);
-        return Ok("{}".into());
+        return Ok(r#"{"servers":[],"countries":[]}"#.into());
     }
     if request.cancel && !cancel_refresh() {
         return Err("VPN_GATE_CLEANUP_PENDING".into());

@@ -59,6 +59,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
   late String? _country = _saved?.automatic == true ? _saved?.country : null;
   late VpnGateSettings? _gate = _saved?.node;
   late ChainExitSettings? _custom = _saved?.custom;
+  late bool _strict = _saved?.strict ?? false;
   late bool _direct = _saved?.direct ?? false;
   bool _busy = false;
   bool _accepted = false;
@@ -140,6 +141,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     if (!_enabled) return _saved?.withEnabled(false);
     return ExitRegionSettings(
       country: _manual ? '' : _country ?? '',
+      strict: !_manual && _strict,
       node: _manual ? _gate : null,
       custom: _manual ? _custom : null,
       direct:
@@ -167,6 +169,12 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     final details = [
       if (source.isNotEmpty)
         s.get('region_via').replaceAll('{source}', regionSourceLabel(source)),
+      if (snapshot.region?.dnsFailed == true)
+        "WARP · ${s.get('region_dns_failed')}",
+      if (snapshot.region?.systemDns == 'failed')
+        "Android · ${s.get('region_dns_failed')}"
+      else if (snapshot.region?.systemDns == 'ok')
+        'Android DNS · OK',
     ];
     return ContentGroup(
       title: s.get('region_current'),
@@ -413,7 +421,12 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     final intent = app.connectionIntent;
     final region = _value;
     final choice = region != null && region.enabled
-        ? RegionExit(region)
+        ? RegionExit(
+            region,
+            gateCount: region.automatic && _sources.gateOnly(region.country)
+                ? _sources.gateCountries[region.country]
+                : null,
+          )
         : const DefaultExit();
     if (!await confirmExitChoice(context, app, _base, choice, scene: _scene)) {
       return;
@@ -619,6 +632,20 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
                   ),
                 ),
                 if (_mode == _Mode.smart) ...[
+                  RowTileTheme(
+                    child: Padding(
+                      padding: RowInsets.tile,
+                      child: SwitchListTile.adaptive(
+                        key: const ValueKey('region-strict'),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(s.get('region_strict')),
+                        value: _strict,
+                        onChanged: _busy
+                            ? null
+                            : (v) => setState(() => _strict = v),
+                      ),
+                    ),
+                  ),
                   LinkRow(
                     key: const ValueKey('region-country'),
                     icon: LucideIcons.flag,
@@ -780,6 +807,12 @@ class _CountryPickerState extends State<_CountryPicker> {
               key: const ValueKey('region-search'),
               controller: _search,
               onChanged: (_) => setState(() {}),
+              onSubmitted: (value) {
+                final code = value.trim().toUpperCase();
+                if (code.length == 2 && totals.containsKey(code)) {
+                  Navigator.pop(context, code);
+                }
+              },
               decoration: InputDecoration(
                 labelText: s.get('geo_search'),
                 prefixIcon: const Icon(LucideIcons.search),

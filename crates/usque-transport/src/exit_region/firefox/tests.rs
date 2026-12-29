@@ -302,6 +302,7 @@ fn profile(peer: SocketAddr) -> Profile {
     p.endpoint.port = peer.port();
     p.ip_policy = IpPolicy::Ipv4Only;
     p.exit_region = Some(Box::new(ExitRegionSettings {
+        strict: false,
         enabled: true,
         country: "JP".into(),
         node: None,

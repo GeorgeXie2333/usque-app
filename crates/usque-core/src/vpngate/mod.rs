@@ -10,7 +10,7 @@ mod transfer;
 pub use favorites::{FavoriteMetadata, NodeAction, NodeProgress, NodeRequest};
 pub use pool::{MAX_CONFIG_JSON_BYTES, MAX_INDEX_BYTES, PoolCatalogue, PoolIndex, PoolMetadata};
 pub use probe::{ListSort, VpnProbeResult, VpnProbeStatus};
-pub use transfer::PrefetchedRegionNode;
+pub use transfer::{PrefetchedRegionNode, RegionCandidate};
 #[cfg(test)]
 mod pool_tests;
 #[cfg(test)]
@@ -648,7 +648,9 @@ pub(crate) fn clear_catalogue(root: &Path) -> std::io::Result<()> {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     use crate::storage::{cache_directory_exists, clear_cache_files};
-    let dir = CatalogueStore::new(root).directory;
+    let store = CatalogueStore::new(root);
+    store.clear_observations();
+    let dir = store.directory;
     if !cache_directory_exists(&dir)? {
         return Ok(());
     }
