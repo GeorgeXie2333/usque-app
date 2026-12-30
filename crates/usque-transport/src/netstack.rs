@@ -3999,7 +3999,8 @@ async fn wait_for_transport_driver_shutdown(
                     TransportFailure::new(
                         TransportFailureCode::PacketReceiveStalled,
                         TransportStage::PacketReceive,
-                    ).on_path(active_path.transport, active_path.endpoint_family),
+                    ).on_path(active_path.transport, active_path.endpoint_family)
+                        .with_sanitized_detail("driver_shutdown_timeout"),
                 ),
             }
         }

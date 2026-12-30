@@ -34,6 +34,7 @@ use jni::{
 use serde::{Deserialize, Serialize};
 #[cfg(any(test, target_os = "android"))]
 use usque_core::TransportFailure;
+use usque_core::failure::socket_setup;
 use usque_core::{
     AppConfig, ConsumerEntitlement, ConsumerRegistrationClient, DirectDnsMode, DirectDnsSettings,
     DnsMode, EndpointSettings, FrontendSettings, IdentityProvider, IpPolicy, ManagedEndpointIps,
@@ -3269,6 +3270,23 @@ enum AndroidSocketRoutePolicy {
     Proxy,
 }
 
+/// Mirrors UnderlyingSocketBindingResult. Only the explicit transient bind
+/// status can request a replacement, never JNI errors or unknown statuses.
+fn binding_result(status: jint) -> Result<(), String> {
+    Err(match status {
+        0 => return Ok(()),
+        1 => STALE_GENERATION_REASON,
+        2 => socket_setup::REJECTED,
+        3 => socket_setup::PROTECT,
+        4 => socket_setup::DUPLICATE,
+        5 => socket_setup::BIND,
+        6 => usque_transport::TRANSIENT_BIND_REASON,
+        7 => socket_setup::CLOSE,
+        _ => socket_setup::BINDER,
+    }
+    .to_owned())
+}
+
 impl AndroidSocketRoutePolicy {
     fn requires_vpn_protection(self) -> bool {
         matches!(self, Self::Vpn)
@@ -3329,10 +3347,10 @@ impl AndroidSocketProtector {
         socket: SocketHandle,
         expected_generation: u64,
     ) -> Result<(), String> {
-        let descriptor = jint::try_from(socket.value())
-            .map_err(|_| "endpoint socket descriptor is out of range".to_owned())?;
-        let expected_generation_jni = jlong::try_from(expected_generation)
-            .map_err(|_| "network generation is out of range".to_owned())?;
+        let descriptor =
+            jint::try_from(socket.value()).map_err(|_| socket_setup::REJECTED.to_owned())?;
+        let expected_generation_jni =
+            jlong::try_from(expected_generation).map_err(|_| socket_setup::REJECTED.to_owned())?;
         let require_vpn_protection = if self.policy.requires_vpn_protection() {
             JNI_TRUE
         } else {
@@ -3354,17 +3372,13 @@ impl AndroidSocketProtector {
                     )
                     .and_then(|value| value.i())
             })
-            .map_err(|error| format!("attach exact-generation socket binder thread: {error}"))?;
-        match status {
-            0 => Ok(()),
-            1 => {
-                // Keep the current socket rejected, but let the next bounded
-                // attempt observe a notification missed before ENGINE install.
-                let _ = self.refresh_network_generation();
-                Err(STALE_GENERATION_REASON.to_owned())
-            }
-            _ => Err("Android rejected exact-generation socket binding".to_owned()),
+            .map_err(|_| socket_setup::BINDER.to_owned())?;
+        if status == 1 {
+            // Keep the current socket rejected, but let the next bounded
+            // attempt observe a notification missed before ENGINE install.
+            let _ = self.refresh_network_generation();
         }
+        binding_result(status)
     }
 }
 
@@ -3471,6 +3485,32 @@ mod recovery_snapshot_tests {
 
 #[async_trait::async_trait]
 impl SocketProtector for AndroidSocketProtector {
+    fn record_bind_retry(&self, generation: u64, ipv6: bool) {
+        let Ok(generation) = jlong::try_from(generation) else {
+            return;
+        };
+        let _ = self
+            .java_vm
+            .attach_current_thread(|env| -> jni::errors::Result<()> {
+                if env
+                    .call_method(
+                        &self.service,
+                        jni_str!("recordSocketBindRetry"),
+                        jni_sig!("(JZ)V"),
+                        &[
+                            JValue::Long(generation),
+                            JValue::Bool(if ipv6 { JNI_TRUE } else { JNI_FALSE }),
+                        ],
+                    )
+                    .is_err()
+                {
+                    // A failed diagnostic callback must not poison the next bind.
+                    clear_pending_exception(env);
+                }
+                Ok(())
+            });
+    }
+
     fn supports_masque_udp_rebind(&self) -> bool {
         true
     }
@@ -4849,6 +4889,70 @@ fn jni_command_abandoned(cancelled: &AtomicBool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn android_binding_contract_preserves_terminal_setup_failures_and_stale_networks() {
+        use usque_core::failure::socket_setup as setup;
+        use usque_core::{TransportFailureCode as Code, TransportStage as Stage};
+        let source = include_str!(
+            "../../../apps/usque_gui/android/app/src/main/kotlin/io/github/georgexie2333/usque/UnderlyingSocketBinding.kt"
+        );
+        for (status, name) in [
+            "BOUND",
+            "STALE",
+            "REJECTED",
+            "PROTECTION_FAILED",
+            "DUPLICATE_FAILED",
+            "BIND_FAILED",
+            "TRANSIENT_BIND",
+            "CLOSE_FAILED",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                source
+                    .lines()
+                    .any(|line| line.trim() == format!("const val {name} = {status}"))
+            );
+        }
+        assert_eq!(super::binding_result(0), Ok(()));
+        assert_eq!(
+            super::binding_result(1).unwrap_err(),
+            usque_transport::STALE_GENERATION_REASON
+        );
+        assert_eq!(
+            super::binding_result(6).unwrap_err(),
+            usque_transport::TRANSIENT_BIND_REASON
+        );
+        for (status, reason, code, stage) in [
+            (2, setup::REJECTED, Code::Internal, Stage::SocketProtection),
+            (
+                3,
+                setup::PROTECT,
+                Code::SocketProtectionFailed,
+                Stage::SocketProtection,
+            ),
+            (4, setup::DUPLICATE, Code::Internal, Stage::SocketProtection),
+            (
+                5,
+                setup::BIND,
+                Code::SocketAffinityInvalid,
+                Stage::SocketConnect,
+            ),
+            (7, setup::CLOSE, Code::Internal, Stage::SocketProtection),
+            (-1, setup::BINDER, Code::Internal, Stage::SocketProtection),
+            (99, setup::BINDER, Code::Internal, Stage::SocketProtection),
+        ] {
+            let error = usque_transport::TransportError::SocketProtection(
+                super::binding_result(status).unwrap_err(),
+            );
+            let failure = error.failure(None, None);
+            assert_eq!((failure.code, failure.stage), (code, stage));
+            assert_eq!(failure.sanitized_detail.as_deref(), Some(reason));
+            assert!(!failure.retryable && !failure.fallback_allowed);
+        }
+    }
+
     #[test]
     fn panic_log_line_names_only_the_sanitized_location_and_thread() {
         let location = std::panic::Location::caller();

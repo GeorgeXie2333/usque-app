@@ -3583,6 +3583,11 @@ class UsqueVpnService : VpnService() {
                 phase = snapshotState.phase,
                 mode = activeMode.get(),
                 transport = snapshotState.transport,
+                failure = snapshotState.failure,
+                decision =
+                    AndroidLogStore.RecoveryDecision.RETRY_TRANSPORT.takeIf {
+                        snapshotState.phase == "reconnecting" && snapshotState.failure != null
+                    },
             )
             updateNotification()
             notifyTileStateChanged()
@@ -3658,19 +3663,36 @@ class UsqueVpnService : VpnService() {
         recoverable: Boolean,
         networkGeneration: Long = networkMonitor.generation(),
     ) {
+        val decision =
+            when {
+                !recoverable -> {
+                    AndroidLogStore.RecoveryDecision.STOP
+                }
+
+                ConnectIpRecoveryPolicy.requiresNewNetwork(reason.details, reason.code) -> {
+                    AndroidLogStore.RecoveryDecision.WAIT_FOR_NETWORK_CHANGE
+                }
+
+                else -> {
+                    AndroidLogStore.RecoveryDecision.RESTART_SESSION
+                }
+            }
         recordLog(
             AndroidLogStore.Event.CONNECTION_FAILED,
             phase = "error",
             mode = activeMode.get(),
-            transport = snapshotState.transport,
+            transport = reason.details?.transport ?: snapshotState.transport,
             errorType = reason.code,
+            context = currentLogContext().copy(networkGeneration = networkGeneration),
+            failure = reason.details,
+            decision = decision,
         )
         if (recoverable &&
             sessionNetworkRecovery.failed(
                 retryable = true,
                 networkGeneration = networkGeneration,
                 networkPresent = networkMonitor.underlyingNetwork() != null,
-                waitForNetworkChange = reason.code == "SOCKET_PROTECTION_FAILED",
+                waitForNetworkChange = decision == AndroidLogStore.RecoveryDecision.WAIT_FOR_NETWORK_CHANGE,
             )
         ) {
             return
@@ -3941,6 +3963,8 @@ class UsqueVpnService : VpnService() {
         stopTicket: Long? = null,
         context: ServiceLogContext = currentLogContext(),
         stopSource: AndroidLogStore.StopSource? = null,
+        failure: ServiceSnapshotState.FailureFields? = null,
+        decision: AndroidLogStore.RecoveryDecision? = null,
     ) {
         if (snapshotState.clearing) return
         logStore.record(
@@ -3959,6 +3983,8 @@ class UsqueVpnService : VpnService() {
             } else {
                 null
             },
+            failure,
+            decision,
         )
     }
 
@@ -4019,6 +4045,15 @@ class UsqueVpnService : VpnService() {
     @Keep
     fun getUnderlyingRecoverySnapshot(): LongArray = networkMonitor.recoverySnapshot()
 
+    // Called on a native worker. Never read a newer session's UI snapshot here.
+    @Keep
+    fun recordSocketBindRetry(
+        generation: Long,
+        ipv6: Boolean,
+    ) {
+        if (!destroyed && generation == networkMonitor.generation()) logStore.recordBindRetry(generation, ipv6)
+    }
+
     @Keep
     fun bindSocketToUnderlyingGeneration(
         descriptor: Int,
@@ -4033,7 +4068,7 @@ class UsqueVpnService : VpnService() {
             protect = { protect(it) },
             duplicate = ParcelFileDescriptor::fromFd,
             bindToNetwork = { network, copy -> network.bindSocket(copy.fileDescriptor) },
-            close = ::closeQuietly,
+            close = { copy -> copy.close() },
         ).bind(descriptor, expectedGeneration, requireVpnProtection)
 
     @Keep

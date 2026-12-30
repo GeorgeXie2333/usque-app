@@ -589,7 +589,9 @@ internal class ServiceSnapshotState {
                     source.optNullableString("remediation_key")?.takeIf(SAFE_TOKEN::matches)
                         ?: "retry",
                 sanitizedDetail =
-                    source.optNullableString("sanitized_detail")?.takeIf(::safeFailureDetail),
+                    source.optNullableString("sanitized_detail")?.takeIf {
+                        safeFailureDetail(it) || DiagnosticMetadata.setupOrStallDetail(code, stage, it) != null
+                    },
                 causeCode = source.optNullableString("cause_code")?.takeIf(DiagnosticsContract.failureCodes::contains),
                 causeStage =
                     source

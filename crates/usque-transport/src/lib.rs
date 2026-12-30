@@ -157,7 +157,7 @@ pub use socket::{
     DirectEgressLease, DirectProtocol, ENDPOINT_UNREACHABLE_REASON, EndpointProbeLeaseHandle,
     NoopSocketProtector, PhysicalNetworkAvailability, PhysicalNetworkSnapshot,
     PhysicalSocketPurpose, PreparedTcpSocket, ProbeLeaseTarget, ProbeTransportProtocol,
-    STALE_GENERATION_REASON, SocketHandle, SocketProtector,
+    STALE_GENERATION_REASON, SocketHandle, SocketProtector, TRANSIENT_BIND_REASON,
 };
 pub use socks5::Socks5Runtime;
 pub use split_dns::{SPLIT_DNS_IPV4, SPLIT_DNS_IPV6};

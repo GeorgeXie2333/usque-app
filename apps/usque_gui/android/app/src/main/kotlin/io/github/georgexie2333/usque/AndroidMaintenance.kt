@@ -663,7 +663,7 @@ internal object AndroidMaintenance {
             output.put("packet_rejection_reason", reason)
         }
         (source["sanitized_detail"] as? String)
-            ?.takeIf(::safeFailureDetail)
+            ?.takeIf { safeFailureDetail(it) || DiagnosticMetadata.setupOrStallDetail(code, stage, it) != null }
             ?.let { detail -> output.put("sanitized_detail", detail) }
         return output
     }

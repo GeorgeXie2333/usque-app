@@ -188,6 +188,39 @@ class AndroidMaintenanceSanitizationTest {
     }
 
     @Test
+    fun setupAndStallReasonsRequireTheExactNativeCodeAndStage() {
+        for ((code, stage, reason) in listOf(
+            Triple("PACKET_RECEIVE_STALLED", "packet_receive", "h2_ping_timeout"),
+            Triple("PACKET_RECEIVE_STALLED", "packet_receive", "h3_ack_stalled"),
+            Triple("PACKET_RECEIVE_STALLED", "packet_receive", "driver_shutdown_timeout"),
+            Triple("SOCKET_AFFINITY_INVALID", "socket_connect", "socket_bind_exhausted"),
+            Triple("SOCKET_AFFINITY_INVALID", "socket_connect", "socket_bind_failed"),
+            Triple("SOCKET_PROTECTION_FAILED", "socket_protection", "socket_protect_failed"),
+            Triple("INTERNAL", "socket_creation", "socket_create_failed"),
+            Triple("INTERNAL", "socket_creation", "socket_local_bind_failed"),
+            Triple("INTERNAL", "socket_creation", "socket_configure_failed"),
+            Triple("INTERNAL", "socket_protection", "socket_duplicate_failed"),
+            Triple("INTERNAL", "socket_protection", "socket_close_failed"),
+            Triple("INTERNAL", "socket_protection", "socket_binder_failed"),
+            Triple("INTERNAL", "socket_protection", "socket_setup_rejected"),
+        )) {
+            val failure = mapOf("code" to code, "stage" to stage, "sanitized_detail" to reason)
+            val events =
+                listOf(
+                    failure,
+                    failure + ("stage" to "packet_send"),
+                    failure + ("sanitized_detail" to "192.0.2.1 token secret"),
+                ).map { mapOf("event_type" to "failed", "failure" to it) }
+            val safe = AndroidMaintenance.sanitizeConnectionTimeline(mapOf("events" to events)).getJSONArray("events")
+            assertEquals(reason, safe.getJSONObject(0).getJSONObject("failure").getString("sanitized_detail"))
+            for (index in 1..2) {
+                assertFalse(safe.getJSONObject(index).getJSONObject("failure").has("sanitized_detail"))
+            }
+            assertFalse(safe.toString().contains("secret"))
+        }
+    }
+
+    @Test
     fun migrationEventsKeepOnlyAllowlistedFields() {
         val events =
             listOf("migration_started", "migration_path_validated", "migration_promoted")

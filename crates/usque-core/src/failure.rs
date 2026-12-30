@@ -2,6 +2,48 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::{AddressFamily, ErrorCode, Transport};
 
+/// Fixed socket setup reasons shared across the platform boundary. Raw OS
+/// errors must never become recovery instructions or exported diagnostics.
+pub mod socket_setup {
+    use super::{
+        FailureSeverity, TransportFailure, TransportFailureCode as Code, TransportStage as Stage,
+    };
+
+    pub const CREATE: &str = "socket_create_failed";
+    pub const LOCAL_BIND: &str = "socket_local_bind_failed";
+    pub const CONFIGURE: &str = "socket_configure_failed";
+    pub const PROTECT: &str = "socket_protect_failed";
+    pub const DUPLICATE: &str = "socket_duplicate_failed";
+    pub const BIND: &str = "socket_bind_failed";
+    pub const BIND_EXHAUSTED: &str = "socket_bind_exhausted";
+    pub const CLOSE: &str = "socket_close_failed";
+    pub const BINDER: &str = "socket_binder_failed";
+    pub const REJECTED: &str = "socket_setup_rejected";
+
+    pub fn classification(reason: &str) -> Option<(Code, Stage)> {
+        Some(match reason {
+            CREATE | LOCAL_BIND | CONFIGURE => (Code::Internal, Stage::SocketCreation),
+            PROTECT => (Code::SocketProtectionFailed, Stage::SocketProtection),
+            BIND | BIND_EXHAUSTED => (Code::SocketAffinityInvalid, Stage::SocketConnect),
+            DUPLICATE | CLOSE | BINDER | REJECTED => (Code::Internal, Stage::SocketProtection),
+            _ => return None,
+        })
+    }
+
+    /// The socket factory has already spent the bounded bind budget. Never
+    /// feed a denial or an exhausted budget into the continuous retry loop.
+    pub fn failure(reason: &str) -> Option<TransportFailure> {
+        let (code, stage) = classification(reason)?;
+        let mut failure = TransportFailure::new(code, stage).with_sanitized_detail(reason);
+        failure.retryable = false;
+        failure.fallback_allowed = false;
+        if code == Code::SocketAffinityInvalid {
+            failure.severity = FailureSeverity::Error;
+        }
+        Some(failure)
+    }
+}
+
 /// A stable, export-safe catalogue of failures that may affect connectivity.
 ///
 /// Variant names are part of the public diagnostics contract. Add new values;
@@ -550,34 +592,39 @@ impl TransportFailure {
         if detail.is_empty() || detail.len() > 64 || !detail.is_ascii() {
             return false;
         }
-        if matches!(
-            detail,
-            "exit_region_no_verified_nodes"
-                | "exit_region_directory_unavailable"
-                | "exit_region_missing_helper"
-                | "exit_region_helper_unavailable"
-                | "exit_region_config"
-                | "exit_region_quic_silent"
-                | "exit_region_handshake"
-                | "exit_region_migration"
-                | "exit_region_unverified"
-                | "exit_region_wrong_country"
-                | "exit_region_timeout"
-                | "exit_region_cleanup"
-                | "vpn_gate_no_nodes"
-                | "vpn_gate_directory_unavailable"
-                | "peer_malformed_ip"
-                | "outbound_malformed_ip"
-                | "h3_datagram_too_large"
-                | "LINUX_OSTREE_MANAGED"
-                | "LINUX_SERVICE_NOT_INSTALLED"
-                | "LINUX_SERVICE_INCOMPATIBLE"
-                | "LINUX_SERVICE_RUNTIME_MISSING"
-                | "LINUX_SERVICE_SOCKET_MISSING"
-                | "LINUX_SERVICE_NOT_LISTENING"
-                | "LINUX_SERVICE_HANDSHAKE"
-                | "LINUX_SERVICE_UNREACHABLE"
-        ) {
+        if socket_setup::classification(detail).is_some()
+            || matches!(
+                detail,
+                "h2_ping_timeout"
+                    | "h3_ack_stalled"
+                    | "driver_shutdown_timeout"
+                    | "exit_region_no_verified_nodes"
+                    | "exit_region_directory_unavailable"
+                    | "exit_region_missing_helper"
+                    | "exit_region_helper_unavailable"
+                    | "exit_region_config"
+                    | "exit_region_quic_silent"
+                    | "exit_region_handshake"
+                    | "exit_region_migration"
+                    | "exit_region_unverified"
+                    | "exit_region_wrong_country"
+                    | "exit_region_timeout"
+                    | "exit_region_cleanup"
+                    | "vpn_gate_no_nodes"
+                    | "vpn_gate_directory_unavailable"
+                    | "peer_malformed_ip"
+                    | "outbound_malformed_ip"
+                    | "h3_datagram_too_large"
+                    | "LINUX_OSTREE_MANAGED"
+                    | "LINUX_SERVICE_NOT_INSTALLED"
+                    | "LINUX_SERVICE_INCOMPATIBLE"
+                    | "LINUX_SERVICE_RUNTIME_MISSING"
+                    | "LINUX_SERVICE_SOCKET_MISSING"
+                    | "LINUX_SERVICE_NOT_LISTENING"
+                    | "LINUX_SERVICE_HANDSHAKE"
+                    | "LINUX_SERVICE_UNREACHABLE"
+            )
+        {
             return true;
         }
         let number = |value: &str| {

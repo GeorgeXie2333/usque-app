@@ -136,6 +136,37 @@ class ConnectIpRecoveryPolicyTest {
     }
 
     @Test
+    fun exhaustedBindCanOnlyResumeAnAdmittedSessionOnAnotherNetwork() {
+        val code = "SOCKET_AFFINITY_INVALID"
+        val exhausted =
+            ServiceSnapshotState.FailureFields(
+                code,
+                "socket_connect",
+                sanitizedDetail = "socket_bind_exhausted",
+            )
+        assertTrue(ConnectIpRecoveryPolicy.canRecoverOnNetworkChange(exhausted, code, true))
+        assertFalse(ConnectIpRecoveryPolicy.canRecoverOnNetworkChange(exhausted, code, false))
+        assertFalse(ConnectIpRecoveryPolicy.canRecoverOnNetworkChange(exhausted, "PHYSICAL_NETWORK_CHANGED", true))
+        assertFalse(
+            ConnectIpRecoveryPolicy.canRecoverOnNetworkChange(exhausted.copy(stage = "socket_creation"), code, true),
+        )
+        for (detail in listOf("socket_bind_failed", null, "unknown")) {
+            assertFalse(
+                ConnectIpRecoveryPolicy.canRecoverOnNetworkChange(exhausted.copy(sanitizedDetail = detail), code, true),
+            )
+        }
+        for (detail in listOf("socket_bind_failed", "socket_bind_exhausted")) {
+            for (retryable in listOf(true, false)) {
+                val evidence = exhausted.copy(sanitizedDetail = detail, retryable = retryable)
+                assertFalse(ConnectIpRecoveryPolicy.canRecoverFailure(evidence, code))
+                assertFalse(ConnectIpRecoveryPolicy.canRecoverStartup(code, evidence))
+                assertFalse(ConnectIpRecoveryPolicy.canRecoverChainFailure(evidence, code, gate("transport")))
+                assertFalse(ConnectIpRecoveryPolicy.canRecoverChainStartup(code, evidence, gate("transport")))
+            }
+        }
+    }
+
+    @Test
     fun missingOrInconsistentFailureEvidenceCannotAuthorizeRecovery() {
         assertFalse(ConnectIpRecoveryPolicy.canRecoverFailure(null, "H3_UDP_UNREACHABLE"))
         assertFalse(ConnectIpRecoveryPolicy.canRecoverFailure(failure("H3_UDP_UNREACHABLE"), null))
