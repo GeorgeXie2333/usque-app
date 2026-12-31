@@ -97,6 +97,12 @@ String userFacingFailure(
     'exit_region_directory_unavailable' => strings.get('gate_fetch_error'),
     'exit_region_missing_helper' ||
     'exit_region_helper_unavailable' => strings.get('region_failed'),
+    'exit_region_config' => strings.get('gate_fetch_error'),
+    'exit_region_quic_silent' => strings.get('region_quic_silent'),
+    'exit_region_handshake' => "QUIC · ${strings.get('region_failed')}",
+    'exit_region_migration' =>
+      "${strings.get('region_migration')} · ${strings.get('region_failed')}",
+    'exit_region_unverified' => strings.get('exit_unconfirmed'),
     'exit_region_wrong_country' => strings.get('region_wrong_country'),
     'exit_region_timeout' => strings.get('operation_timeout'),
     'exit_region_cleanup' => strings.get('disconnect_cleanup_failed'),

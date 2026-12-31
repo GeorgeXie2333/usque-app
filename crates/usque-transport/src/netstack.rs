@@ -2760,7 +2760,15 @@ fn region_interrupted(error: &TransportError) -> bool {
         error,
         TransportError::UnderlyingNetworkChanged
             | TransportError::TunnelClosed
-            | TransportError::ExitRegion(RegionError::HelperUnavailable | RegionError::Timeout)
+            | TransportError::ExitRegion(
+                RegionError::Configuration
+                    | RegionError::QuicSilent
+                    | RegionError::Migration
+                    | RegionError::Handshake
+                    | RegionError::Unverified
+                    | RegionError::HelperUnavailable
+                    | RegionError::Timeout
+            )
     )
 }
 
@@ -3580,7 +3588,8 @@ async fn pump_active_tunnel(
                     current
                 };
                 observed_generation = current;
-                if profile.endpoint.preset_region.is_some()
+                if profile.active_region().is_some_and(|r| r.strict)
+                    || profile.endpoint.preset_region.is_some()
                     || profile
                         .subscription_endpoint
                         .as_ref()
@@ -3990,7 +3999,8 @@ async fn wait_for_transport_driver_shutdown(
                     TransportFailure::new(
                         TransportFailureCode::PacketReceiveStalled,
                         TransportStage::PacketReceive,
-                    ).on_path(active_path.transport, active_path.endpoint_family),
+                    ).on_path(active_path.transport, active_path.endpoint_family)
+                        .with_sanitized_detail("driver_shutdown_timeout"),
                 ),
             }
         }

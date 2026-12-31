@@ -6,6 +6,7 @@ use std::task::{Context, Poll};
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
+use usque_core::failure::socket_setup;
 
 /// A scheduling hint, never an authorization to bypass socket protection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -45,6 +46,34 @@ impl PhysicalNetworkSnapshot {
 pub const STALE_GENERATION_REASON: &str = "stale_generation";
 /// An authorized physical connect failed and its unpublished permit was revoked.
 pub const ENDPOINT_UNREACHABLE_REASON: &str = "physical_endpoint_unreachable";
+/// Only a platform-confirmed temporary network bind failure can request a
+/// fresh socket. Never infer this from error text, timeouts or protect(false).
+pub const TRANSIENT_BIND_REASON: &str = "android_transient_network_bind";
+
+async fn prepare_with_bind_retry<T, F: Future<Output = Result<T, String>>>(
+    protector: &(impl SocketProtector + ?Sized),
+    generation: u64,
+    ipv6: bool,
+    mut prepare: impl FnMut() -> F,
+) -> Result<T, String> {
+    // Each failed attempt drops the socket and any lease before this wait.
+    // Cancellation drops the future. There is no detached task or timer.
+    for delay in [100, 250] {
+        match prepare().await {
+            Err(reason) if reason == TRANSIENT_BIND_REASON => {}
+            result => return result,
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        if protector.network_generation() != Some(generation) {
+            return Err(STALE_GENERATION_REASON.into());
+        }
+        protector.record_bind_retry(generation, ipv6);
+    }
+    match prepare().await {
+        Err(reason) if reason == TRANSIENT_BIND_REASON => Err(socket_setup::BIND_EXHAUSTED.into()),
+        result => result,
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SocketPrepareError {
@@ -439,6 +468,9 @@ impl PreparedTcpSocket {
 pub trait SocketProtector: Send + Sync {
     fn protect(&self, socket: SocketHandle) -> Result<(), String>;
 
+    /// An attempt-local observation only. No address, descriptor or authorization.
+    fn record_bind_retry(&self, _generation: u64, _ipv6: bool) {}
+
     /// Platforms whose firewall attributes ownership at creation must supply
     /// the socket itself. Callers must never fall back to a user-created FD.
     fn requires_owned_sockets(&self) -> bool {
@@ -461,32 +493,35 @@ pub trait SocketProtector: Send + Sync {
         purpose: PhysicalSocketPurpose,
         generation: u64,
     ) -> Result<(PreparedTcpSocket, DirectEgressLease), String> {
-        let socket = if remote.is_ipv4() {
-            tokio::net::TcpSocket::new_v4()
-        } else {
-            tokio::net::TcpSocket::new_v6()
-        }
-        .map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        if matches!(
-            purpose,
-            PhysicalSocketPurpose::TunnelEdge | PhysicalSocketPurpose::TunnelOrigin
-        ) {
-            let source = self.tunnel_source(remote, purpose, generation).await?;
-            socket
-                .bind(SocketAddr::new(source, 0))
-                .map_err(|e| e.to_string())?;
-        }
-        let lease = self
-            .authorize_created_socket(
-                socket_handle(&socket),
-                remote,
-                DirectProtocol::Tcp,
+        prepare_with_bind_retry(self, generation, remote.is_ipv6(), || async {
+            let socket = if remote.is_ipv4() {
+                tokio::net::TcpSocket::new_v4()
+            } else {
+                tokio::net::TcpSocket::new_v6()
+            }
+            .map_err(|_| socket_setup::CREATE.to_owned())?;
+            #[cfg(windows)]
+            if matches!(
                 purpose,
-                generation,
-            )
-            .await?;
-        Ok((PreparedTcpSocket::Unconnected(socket), lease))
+                PhysicalSocketPurpose::TunnelEdge | PhysicalSocketPurpose::TunnelOrigin
+            ) {
+                let source = self.tunnel_source(remote, purpose, generation).await?;
+                socket
+                    .bind(SocketAddr::new(source, 0))
+                    .map_err(|_| socket_setup::LOCAL_BIND.to_owned())?;
+            }
+            let lease = self
+                .authorize_created_socket(
+                    socket_handle(&socket),
+                    remote,
+                    DirectProtocol::Tcp,
+                    purpose,
+                    generation,
+                )
+                .await?;
+            Ok((PreparedTcpSocket::Unconnected(socket), lease))
+        })
+        .await
     }
 
     async fn prepare_udp(
@@ -893,18 +928,24 @@ pub(crate) async fn prepare_bound_udp(
     if protector.requires_owned_sockets() {
         return Err("platform requires an Agent-created socket".into());
     }
-    let socket = std::net::UdpSocket::bind(local).map_err(|e| e.to_string())?;
-    socket.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let lease = protector
-        .authorize_created_socket(
-            socket_handle(&socket),
-            remote,
-            DirectProtocol::Udp,
-            purpose,
-            generation,
-        )
-        .await?;
-    Ok((socket, lease))
+    prepare_with_bind_retry(protector, generation, remote.is_ipv6(), || async {
+        let socket =
+            std::net::UdpSocket::bind(local).map_err(|_| socket_setup::LOCAL_BIND.to_owned())?;
+        socket
+            .set_nonblocking(true)
+            .map_err(|_| socket_setup::CONFIGURE.to_owned())?;
+        let lease = protector
+            .authorize_created_socket(
+                socket_handle(&socket),
+                remote,
+                DirectProtocol::Udp,
+                purpose,
+                generation,
+            )
+            .await?;
+        Ok((socket, lease))
+    })
+    .await
 }
 
 #[derive(Debug, Default)]
@@ -998,6 +1039,129 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    struct Binding {
+        generation: AtomicU64,
+        attempts: AtomicU64,
+        retries: AtomicU64,
+        failures: &'static [&'static str],
+    }
+
+    impl Binding {
+        fn new(failures: &'static [&'static str]) -> Self {
+            Self {
+                generation: AtomicU64::new(7),
+                attempts: AtomicU64::new(0),
+                retries: AtomicU64::new(0),
+                failures,
+            }
+        }
+
+        async fn prepare(&self, protocol: DirectProtocol) -> Result<(), String> {
+            let peer = "127.0.0.1:443".parse().unwrap();
+            let purpose = PhysicalSocketPurpose::Masque;
+            let lease = match protocol {
+                DirectProtocol::Udp => self.prepare_udp(peer, purpose, 7).await?.1,
+                DirectProtocol::Tcp => self.prepare_tcp(peer, purpose, 7).await?.1,
+            };
+            assert_eq!(lease.generation(), Some(7));
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl SocketProtector for Binding {
+        fn record_bind_retry(&self, generation: u64, ipv6: bool) {
+            assert_eq!(generation, 7);
+            assert!(!ipv6);
+            self.retries.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn network_generation(&self) -> Option<u64> {
+            Some(self.generation.load(Ordering::Acquire))
+        }
+        fn protect(&self, _: SocketHandle) -> Result<(), String> {
+            let call = self.attempts.fetch_add(1, Ordering::AcqRel);
+            match self.failures.get(call as usize) {
+                Some(reason) => Err((*reason).into()),
+                None => Ok(()),
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_transient_binds_can_recreate_and_reauthorize_tcp_and_udp() {
+        use tokio::time::{Duration, Instant};
+        for protocol in [DirectProtocol::Tcp, DirectProtocol::Udp] {
+            let recovered = Binding::new(&[TRANSIENT_BIND_REASON; 2]);
+            let start = Instant::now();
+            recovered.prepare(protocol).await.unwrap();
+            assert_eq!(start.elapsed(), Duration::from_millis(350));
+            assert_eq!(recovered.attempts.load(Ordering::Acquire), 3);
+            assert_eq!(recovered.retries.load(Ordering::Relaxed), 2);
+
+            let exhausted = Binding::new(&[TRANSIENT_BIND_REASON; 4]);
+            let reason = exhausted.prepare(protocol).await.unwrap_err();
+            assert_eq!(reason, socket_setup::BIND_EXHAUSTED);
+            assert_eq!(exhausted.attempts.load(Ordering::Acquire), 3);
+            assert_eq!(exhausted.retries.load(Ordering::Relaxed), 2);
+            let failure = SocketPrepareError::from(reason)
+                .into_transport_error()
+                .failure(None, None);
+            assert_eq!(
+                failure.code,
+                usque_core::TransportFailureCode::SocketAffinityInvalid
+            );
+            assert!(!failure.retryable && !failure.fallback_allowed);
+            assert_eq!(
+                crate::recovery_policy::RecoveryDecision::for_failure(&failure),
+                crate::recovery_policy::RecoveryDecision::Stop
+            );
+
+            for reasons in [
+                &[socket_setup::PROTECT][..],
+                &[socket_setup::DUPLICATE],
+                &[socket_setup::BIND],
+                &[socket_setup::CLOSE],
+                &[STALE_GENERATION_REASON],
+                &["ENETDOWN"],
+                &[TRANSIENT_BIND_REASON, socket_setup::PROTECT],
+            ] {
+                let denied = Binding::new(reasons);
+                assert_eq!(
+                    denied.prepare(protocol).await.unwrap_err(),
+                    *reasons.last().unwrap()
+                );
+                assert_eq!(
+                    denied.attempts.load(Ordering::Acquire),
+                    reasons.len() as u64
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn network_replacement_and_cancellation_revoke_pending_bind_retries() {
+        use tokio::time::{Duration, sleep};
+        let binding = Binding::new(&[TRANSIENT_BIND_REASON]);
+        let change = async {
+            sleep(Duration::from_millis(50)).await;
+            binding.generation.store(8, Ordering::Release);
+        };
+        let (result, ()) = tokio::join!(binding.prepare(DirectProtocol::Tcp), change);
+        assert_eq!(result.unwrap_err(), STALE_GENERATION_REASON);
+        assert_eq!(binding.attempts.load(Ordering::Acquire), 1);
+        assert_eq!(binding.retries.load(Ordering::Relaxed), 0);
+
+        let cancelled = Binding::new(&[TRANSIENT_BIND_REASON]);
+        tokio::select! {
+            result = cancelled.prepare(DirectProtocol::Udp) => panic!("unexpected completion: {result:?}"),
+            _ = sleep(Duration::from_millis(50)) => {}
+        }
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(cancelled.attempts.load(Ordering::Acquire), 1);
+        assert_eq!(cancelled.retries.load(Ordering::Relaxed), 0);
+    }
 
     #[tokio::test]
     async fn owned_socket_platform_never_falls_back_to_borrowed_fd_protection() {

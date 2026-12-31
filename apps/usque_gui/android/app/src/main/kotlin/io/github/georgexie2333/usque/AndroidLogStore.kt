@@ -35,6 +35,7 @@ internal class AndroidLogStore internal constructor(
         CONNECTION_REQUESTED,
         CONNECTION_PHASE_CHANGED,
         CONNECTION_FAILED,
+        SOCKET_BIND_RETRY,
         REGION_RECOVERY,
         CONNECTION_STOPPED,
         NETWORK_CHANGED,
@@ -90,6 +91,35 @@ internal class AndroidLogStore internal constructor(
         CLEAR,
     }
 
+    enum class RecoveryDecision {
+        RETRY_SOCKET,
+        RETRY_TRANSPORT,
+        RESTART_SESSION,
+        WAIT_FOR_NETWORK_CHANGE,
+        STOP,
+    }
+
+    fun recordBindRetry(
+        generation: Long,
+        ipv6: Boolean,
+    ) {
+        if (generation < 0) return
+        val failure =
+            ServiceSnapshotState.FailureFields(
+                code = "SOCKET_AFFINITY_INVALID",
+                stage = "socket_connect",
+                addressFamily = if (ipv6) "ipv6" else "ipv4",
+                retryable = true,
+            )
+        record(
+            Event.SOCKET_BIND_RETRY,
+            errorType = failure.code,
+            networkGeneration = generation,
+            failure = failure,
+            decision = RecoveryDecision.RETRY_SOCKET,
+        )
+    }
+
     fun record(
         event: Event,
         phase: String? = null,
@@ -102,6 +132,8 @@ internal class AndroidLogStore internal constructor(
         stopTicket: Long? = null,
         stopSource: StopSource? = null,
         region: Map<String, Any>? = null,
+        failure: ServiceSnapshotState.FailureFields? = null,
+        decision: RecoveryDecision? = null,
     ) {
         val entry =
             JSONObject()
@@ -117,6 +149,14 @@ internal class AndroidLogStore internal constructor(
         networkGeneration?.takeIf { it >= 0 }?.let { entry.put("network_generation", it) }
         stopTicket?.takeIf { it >= 0 }?.let { entry.put("stop_ticket", it) }
         stopSource?.let { entry.put("stop_source", it.name) }
+        decision?.let { entry.put("recovery_decision", it.name) }
+        if (failure != null && failure.code == errorType && allowedErrorCode(failure.code)) {
+            failure.stage.takeIf(DiagnosticMetadata.transportStages::contains)?.let { entry.put("failure_stage", it) }
+            failure.addressFamily?.takeIf(ADDRESS_FAMILIES::contains)?.let { entry.put("address_family", it) }
+            DiagnosticMetadata.setupOrStallDetail(errorType, failure.stage, failure.sanitizedDetail)?.let {
+                entry.put("failure_reason", it)
+            }
+        }
         RegionStatusFields.recovery(region).forEach { (key, value) -> entry.put("region_$key", value) }
         val line = (entry.toString() + "\n").toByteArray(Charsets.UTF_8)
         if (line.size > MAX_EVENT_BYTES) {
@@ -340,6 +380,8 @@ internal class AndroidLogStore internal constructor(
             )
         private val ALLOWED_MODES = setOf("vpn", "socks5", "httpProxy")
         private val ALLOWED_TRANSPORTS = setOf("h3", "h2", "HTTP/3", "HTTP/2")
+        private val ADDRESS_FAMILIES = setOf("ipv4", "ipv6")
+        private val RECOVERY_DECISIONS = RecoveryDecision.entries.map { it.name }.toSet()
         private val WARNING_EVENTS = setOf(Event.CONNECTION_FAILED, Event.NATIVE_STOP_UNCONFIRMED)
         private val EVENT_NAMES = Event.entries.map(Event::name).toSet()
         private val INSTANCE_ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
@@ -355,6 +397,10 @@ internal class AndroidLogStore internal constructor(
                 "network_generation",
                 "stop_ticket",
                 "stop_source",
+                "failure_stage",
+                "failure_reason",
+                "address_family",
+                "recovery_decision",
             )
 
         private fun directory(context: Context): File = File(context.applicationContext.noBackupFilesDir, "logs")
@@ -445,10 +491,22 @@ internal class AndroidLogStore internal constructor(
                     "phase" to ALLOWED_PHASES,
                     "mode" to ALLOWED_MODES,
                     "transport" to ALLOWED_TRANSPORTS,
+                    "address_family" to ADDRESS_FAMILIES,
+                    "failure_stage" to DiagnosticMetadata.transportStages,
+                    "recovery_decision" to RECOVERY_DECISIONS,
                 )) {
                     if (source.has(key) && source.opt(key) !in values) return false
                 }
                 if (source.has("stop_source") && StopSource.entries.none { it.name == source.opt("stop_source") }) {
+                    return false
+                }
+                if (source.has("failure_reason") &&
+                    DiagnosticMetadata.setupOrStallDetail(
+                        source.opt("error_code") as? String,
+                        source.opt("failure_stage") as? String,
+                        source.opt("failure_reason") as? String,
+                    ) == null
+                ) {
                     return false
                 }
                 for (key in listOf("error_code", "error_type")) {

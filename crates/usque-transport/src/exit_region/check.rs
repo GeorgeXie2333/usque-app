@@ -29,6 +29,7 @@ pub(crate) struct ExitCheck {
 struct Helpers {
     /// Opened the running carrier. Never logged, reported or stored.
     current: Option<String>,
+    gate: bool,
     /// Led to another country since the last verified exit.
     wrong: HashSet<String>,
     // Only for this intent, never persisted. Keep the five-slot wrong-country
@@ -96,6 +97,10 @@ impl ExitCheck {
             .collect()
     }
 
+    pub(super) fn recovering(&self) -> bool {
+        self.helpers().retrying
+    }
+
     pub(super) fn refresh_due(&self, source: &str, empty: bool) -> bool {
         let mut helpers = self.helpers();
         if !helpers.retrying && !empty {
@@ -114,9 +119,25 @@ impl ExitCheck {
         true
     }
 
+    fn observe(&self, route: &RegionRoute, good: bool) {
+        let helpers = self.helpers();
+        if helpers.gate
+            && let Some(key) = &helpers.current
+            && let RegionRoute::Selection(selection) = route
+        {
+            selection.store.observe_region_node(key, good);
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn admitted(&self, helper: Option<String>) {
+        self.admitted_from(helper, false);
+    }
+
+    pub(super) fn admitted_from(&self, helper: Option<String>, gate: bool) {
         let mut helpers = self.helpers();
         helpers.retrying = false;
+        helpers.gate = gate;
         helpers.current = helper;
     }
 
@@ -189,6 +210,26 @@ pub(crate) async fn watch(
         let lookup = async {
             if carrier > 0 {
                 look_up(&route, &network, ipv4, &telemetry, carrier, &cancel).await;
+                if let RegionRoute::Selection(selection) = route.as_ref()
+                    && selection.settings.automatic()
+                    && *check.rejected.borrow() != carrier
+                    && let Some(stamp) = network.probe_generation()
+                {
+                    for delay in [0, 1, 3] {
+                        tokio::time::sleep(Duration::from_secs(delay)).await;
+                        if network.probe_generation() != Some(stamp) {
+                            break;
+                        }
+                        let ok = network.region_dns_ready().await;
+                        if network.probe_generation() != Some(stamp) {
+                            break;
+                        }
+                        telemetry.region_dns(!ok);
+                        if ok {
+                            break;
+                        }
+                    }
+                }
             }
             // Nothing is left to do for this carrier.
             std::future::pending::<()>().await;
@@ -217,6 +258,19 @@ async fn look_up(
         RegionRoute::Selection(selection) => selection.settings.target_country(),
         RegionRoute::Relay(_) => None,
     };
+    if let RegionRoute::Selection(selection) = route
+        && selection.settings.strict
+    {
+        // Strict paths were verified by the private stack. A network
+        // change replaces the carrier rather than migrating it in place.
+        check.observe(route, true);
+        check.verify();
+        telemetry.set_region_exit(target.map(str::to_owned));
+        telemetry.region_health("verified", false);
+        return;
+    }
+    telemetry.set_region_exit(None);
+    telemetry.region_health("verify", false);
     for pause in LOOKUPS {
         tokio::time::sleep(pause).await;
         if network.wait_until_ready().await.is_err() {
@@ -237,23 +291,36 @@ async fn look_up(
         match (target, country) {
             (Some(target), Some(country)) if country != target => {
                 tracing::info!("WARP exit region differs from the chosen one; trying another way");
+                check.observe(route, false);
                 check.reject(carrier);
                 return;
             }
             // Cloudflare does not know this address. Ask again before giving up.
             (Some(_), None) => continue,
             (_, country) => {
+                if country.is_some() {
+                    check.observe(route, true);
+                }
                 check.verify();
+                telemetry.region_health(
+                    if country.is_some() {
+                        "verified"
+                    } else {
+                        "unconfirmed"
+                    },
+                    false,
+                );
                 telemetry.set_region_exit(country);
                 return;
             }
         }
     }
     telemetry.set_region_exit(None);
+    telemetry.region_health("unconfirmed", false);
 }
 
 /// The country of a trace answered through WARP, if Cloudflare names one.
-fn warp_exit(answer: &[u8], family: AddressFamily) -> Option<Option<String>> {
+pub(super) fn warp_exit(answer: &[u8], family: AddressFamily) -> Option<Option<String>> {
     let trace = Trace::parse(answer)
         .filter(|trace| trace.warp && trace.ip.is_ipv6() == (family == AddressFamily::Ipv6))?;
     Some(trace.country.map(str::to_owned))
@@ -407,12 +474,55 @@ mod tests {
         (network, client_tls, asked.subscribe(), health)
     }
 
+    struct RefusedDns(watch::Sender<usize>);
+
+    #[async_trait::async_trait]
+    impl TcpDialer for RefusedDns {
+        async fn connect(
+            &self,
+            target: TcpTarget,
+            _: Instant,
+            _: &CancellationToken,
+            class: FlowClass,
+        ) -> Result<TcpStream, DialError> {
+            assert_eq!(class, FlowClass::Dns);
+            assert_eq!(target, TcpTarget::address("1.1.1.1:53".parse().unwrap()));
+            self.0.send_modify(|count| *count += 1);
+            Err(DialError::Refused)
+        }
+    }
+
     impl Session {
         fn new(country: &str, bodies: Vec<Option<&'static str>>) -> Self {
+            Self::with_dns(country, bodies, None)
+        }
+
+        fn with_dns(
+            country: &str,
+            bodies: Vec<Option<&'static str>>,
+            dns: Option<RefusedDns>,
+        ) -> Self {
             let cancel = CancellationToken::new();
             let (network, client_tls, asked, health) = network(bodies, cancel.clone());
+            let network = if let Some(dns) = dns {
+                let streams = crate::dns_stream::StreamDns::new(
+                    Arc::new(dns),
+                    Arc::new(crate::NoopSocketProtector),
+                    cancel.clone(),
+                    Arc::default(),
+                );
+                network.with_resolver(crate::dns::Resolver::for_streams(
+                    Arc::new(streams),
+                    vec!["1.1.1.1".parse().unwrap()],
+                    usque_core::ProxyDnsMode::System,
+                    Arc::new(crate::NoopSocketProtector),
+                ))
+            } else {
+                network
+            };
             let route = Arc::new(RegionRoute::Selection(Box::new(RegionSelection {
                 settings: ExitRegionSettings {
+                    strict: false,
                     country: country.into(),
                     enabled: true,
                     direct: false,
@@ -490,6 +600,37 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_region_dns_keeps_the_verified_exit_and_stops_on_a_network_change() {
+        for changed in [false, true] {
+            let (queries, count) = watch::channel(0);
+            let mut session = Session::with_dns("JP", vec![JP], Some(RefusedDns(queries)));
+            session.carry("first");
+            session.leaves_in("JP").await;
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                session
+                    .progress
+                    .wait_for(|v| v.as_ref().unwrap().dns_failed),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(*count.borrow(), 2); // One A query and one AAAA.
+            if changed {
+                session._health.send_replace(connected(1));
+            }
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            assert_eq!(*count.borrow(), if changed { 2 } else { 6 });
+            let status = session.telemetry.region_progress().unwrap();
+            assert_eq!(status.stage, "verified");
+            assert_eq!(status.verified_country, "JP");
+            assert!(status.dns_failed);
+            assert!(session.check().wrong().is_empty());
+            assert_eq!(*session.asked.borrow(), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]

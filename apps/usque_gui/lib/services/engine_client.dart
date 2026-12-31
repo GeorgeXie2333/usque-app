@@ -740,19 +740,6 @@ class MethodChannelEngineClient
       _firefox.refreshPool(profileId);
 
   @override
-  Future<FirefoxJobState> startFirefoxPasswordLogin({
-    required String profileId,
-    required int acceptedVersion,
-    required String email,
-    required String password,
-  }) => _firefox.startPasswordLogin(
-    profileId: profileId,
-    acceptedVersion: acceptedVersion,
-    email: email,
-    password: password,
-  );
-
-  @override
   Future<FirefoxJobState> startFirefoxBrowserLogin({
     required String profileId,
     required int acceptedVersion,
@@ -764,12 +751,6 @@ class MethodChannelEngineClient
     email: email,
     sessionToken: sessionToken,
   );
-
-  @override
-  Future<FirefoxJobState> submitFirefoxCode({
-    required String jobId,
-    required String code,
-  }) => _firefox.submitCode(jobId: jobId, code: code);
 
   @override
   Future<FirefoxJobState> pollFirefoxJob(String jobId) =>
@@ -1081,6 +1062,13 @@ class MethodChannelEngineClient
   Future<void> vpnGateNode(VpnGateNodeRequest request) async {
     await _invoke<Object?>('vpnGateNode', request.toMap());
   }
+
+  Future<bool> checkGateRegion(VpnGateNodeRequest request) async =>
+      await _invoke<bool>('vpnGateNode', {
+        ...request.toMap(),
+        'preflight': true,
+      }) ==
+      true;
 
   @override
   Future<NetworkSettingsState> saveNetworkSettings(

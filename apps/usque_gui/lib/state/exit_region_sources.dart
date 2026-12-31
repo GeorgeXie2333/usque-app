@@ -173,6 +173,11 @@ class ExitRegionSources extends ChangeNotifier {
         .map((c) => c.code)
         .toList();
     codes.sort((a, b) {
+      if (q.length == 2) {
+        final exactA = a.toLowerCase() == q;
+        final exactB = b.toLowerCase() == q;
+        if (exactA != exactB) return exactA ? -1 : 1;
+      }
       final byCount = counts[b]!.compareTo(counts[a]!);
       if (byCount != 0) return byCount;
       return strings.countryName(a).compareTo(strings.countryName(b));
@@ -189,6 +194,9 @@ class ExitRegionSources extends ChangeNotifier {
     for (final source in sourcesFor(code))
       source == 'IPv6' ? strings.get('region_ipv6') : source,
   ].join(' · ');
+
+  bool gateOnly(String code) =>
+      listEquals(sourcesFor(code).toList(), const ['VPN Gate']);
 
   Iterable<String> sourcesFor(String code) sync* {
     if (_ipv6 &&

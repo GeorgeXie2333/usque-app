@@ -24,6 +24,9 @@ pub struct ExitRegionSettings {
     pub custom: Option<ChainExitSettings>,
     #[serde(default)]
     pub direct: bool,
+    /// Require a positive country check before admitting a Smart path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict: bool,
 }
 
 impl ExitRegionSettings {
@@ -50,6 +53,7 @@ impl ExitRegionSettings {
             None => self.country.is_empty(),
         };
         if !valid_country
+            || self.strict && !self.automatic()
             || self.direct && self.custom.is_none()
             || self.node.is_some() && self.custom.is_some()
         {
@@ -129,12 +133,32 @@ mod tests {
 
     fn automatic() -> ExitRegionSettings {
         ExitRegionSettings {
+            strict: false,
             enabled: true,
             country: "JP".into(),
             node: None,
             custom: None,
             direct: false,
         }
+    }
+
+    #[test]
+    fn strict_is_opt_in_and_cannot_apply_to_manual_references() {
+        let mut smart = automatic();
+        let legacy = serde_json::to_value(&smart).unwrap();
+        assert!(legacy.get("strict").is_none());
+        smart.strict = true;
+        assert_eq!(
+            serde_json::from_value::<ExitRegionSettings>(serde_json::to_value(&smart).unwrap())
+                .unwrap(),
+            smart
+        );
+        smart.country.clear();
+        smart.node = Some(Selection {
+            server_id: "a".repeat(64),
+            config_sha256: "b".repeat(64),
+        });
+        assert!(smart.validate().is_err());
     }
 
     #[test]

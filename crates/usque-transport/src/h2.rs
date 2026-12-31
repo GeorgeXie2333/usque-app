@@ -1770,7 +1770,14 @@ impl TransportError {
                 Some(Transport::Http3) => (Code::H3ProtocolError, Stage::QuicHandshake),
                 _ => (Code::H2TlsFailed, Stage::TlsHandshake),
             },
-            Self::SocketProtection(_) => (Code::SocketProtectionFailed, Stage::SocketProtection),
+            Self::SocketProtection(reason) => {
+                if let Some(mut failure) = usque_core::failure::socket_setup::failure(reason) {
+                    failure.transport = transport;
+                    failure.address_family = family;
+                    return failure;
+                }
+                (Code::SocketProtectionFailed, Stage::SocketProtection)
+            }
             Self::ConnectTimeout => match transport {
                 Some(Transport::Http3) => (Code::H3HandshakeTimeout, Stage::MasqueConnect),
                 _ => (Code::H2ConnectRejected, Stage::MasqueConnect),
@@ -1827,6 +1834,8 @@ impl TransportError {
 
         let failure = TransportFailure::new(code, stage);
         let mut failure = match self {
+            Self::H2LivenessTimeout => failure.with_sanitized_detail("h2_ping_timeout"),
+            Self::H3LivenessTimeout => failure.with_sanitized_detail("h3_ack_stalled"),
             Self::MalformedPeerIpPacket => failure.with_sanitized_detail("peer_malformed_ip"),
             Self::MalformedIpPacket => failure.with_sanitized_detail("outbound_malformed_ip"),
             Self::Http3DatagramTooLarge { .. } => {

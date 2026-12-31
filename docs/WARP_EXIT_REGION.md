@@ -15,7 +15,7 @@ country it exits in. It is not a chain proxy:
    but never carries your application traffic.
 2. The same WARP connection then moves back to your network and talks to
    Cloudflare's official endpoint directly.
-3. The temporary server is disconnected and WARP starts carrying traffic. Usque
+3. By default, the temporary server is disconnected and WARP starts carrying traffic. Usque
    then checks the exit country, and reconnects through another server if it is
    not the one you chose.
 
@@ -67,7 +67,7 @@ change the exit. It reads:
 | --- | --- |
 | Disconnected | The exit you have chosen: the requested country, the selected server, the chain exit with its source, or **Default exit**. |
 | Connecting or reconnecting to a country | **Finding an exit in** the country, the server number out of the round's limit and the time left. After a change while connected, it names the newly chosen country, not the session being replaced. |
-| Connected to a country | The requested country, marked **WARP**, above **Direct to Cloudflare WARP**. The country is checked in the background. If the exit is elsewhere, Usque reconnects through another server. |
+| Connected to a country | **Verifying exit** and the requested country until the check succeeds, then the verified country marked **WARP**. An inconclusive check shows **Exit location not confirmed**. If the exit is elsewhere, Usque reconnects through another server. |
 | Connected through the default exit | The detected exit, marked **WARP**. |
 | Connected through a chosen server | The detected exit, marked **Manual**, above **Direct to Cloudflare WARP**. |
 | Chain proxy | The exit's country or configuration name, marked with its source, such as **VPN Gate**. Proton VPN shows the flag and city of its server, or **Automatic** until one is chosen. Connected, the measured exit IP follows, or **Exit location not confirmed** if it could not be measured. |
@@ -112,7 +112,7 @@ page or connection budget. Each source counts its own distinct servers.
 | VPN Gate | Each public IP once for supported configurations verified within 24 hours and still in the public pool. A server can qualify even if it is absent from the latest upstream list. |
 | Firefox IP Protection | Each eligible Mozilla/Fastly relay node once per country after signing in. Available for Smart country selection on desktop and Android. |
 
-Firefox IP Protection contributes eligible servers after a single opt-in at sign-in (via in-app browser WebChannel sign-in on Windows, Linux, and Android, or email/password with verification code/TOTP/unblock code on all platforms). The OAuth refresh token is stored encrypted locally per WARP account, automatically refreshes expired access tokens, activates free IP Protection entitlement on Guardian when needed, and stays active across restarts until you remove the source or clear app data. Each node attempt issues at most one short-lived Guardian ProxyPass for a permitted Fastly UDP port (`80`, `443`, `3478`, `8080`, `8443`, `49152–65534`), resolves and dials Guardian and Fastly over protected physical-network sockets/DNS during VPN startup, and prevents staggered sibling WARP endpoints from spending a second pass or aborting an in-flight relay handshake.
+Firefox IP Protection contributes eligible servers after a single opt-in at sign-in via the native in-app WebView WebChannel sign-in (WebView2 on Windows, system `WKWebView` on macOS, system WebKitGTK on Linux, and system Android WebView on Android). The OAuth refresh token is stored encrypted locally per WARP account, automatically refreshes expired access tokens, activates free IP Protection entitlement on Guardian when needed, and stays active across restarts until you remove the source or clear app data. Each node attempt issues at most one short-lived Guardian ProxyPass for a permitted Fastly UDP port (`80`, `443`, `3478`, `8080`, `8443`, `49152–65534`), resolves and dials Guardian and Fastly over protected physical-network sockets/DNS during VPN startup, and prevents staggered sibling WARP endpoints from spending a second pass or aborting an in-flight relay handshake. When a transient relay or migration failure happens on an automatic endpoint, Smart retries the Firefox node up to two more times within the round budget while rotating away from the failed IPv6 family or IPv4 WARP endpoint.
 
 The first VPN Gate download is manual. Once a list exists, opening the editor
 refreshes it if it is over an hour old. During setup of a connection, a missing
@@ -122,18 +122,42 @@ Smart starts available sources together. Multiple services, including volunteer
 servers, may be contacted even when another source wins. Home and the editor show
 the round's progress and, once connected, the kind of source that won, such as
 **Connected through Proton VPN**. Only source kinds and country codes leave the
-connection: never a server address, name, identifier or account. Each source tries one
-candidate at a time. The round allows up to five candidates in 120 seconds,
-with up to 40 seconds per attempt. Ties and simultaneous requests for remaining
-slots favor IPv6, Proton VPN, VPN Gate and then Firefox IP Protection when enabled. Each IPv6 preset is used only
+connection: never a server address, name, identifier or account. In a new Smart
+round with multiple eligible VPN Gate servers, up to two can prepare configurations,
+open OpenVPN and migrate a WARP session at the same time. The counter shows how
+many candidates have started. It does not identify the eventual winner.
+Recovery rounds that may refresh the list and all other sources try one candidate
+per source at a time. The round allows up to five candidates in 120 seconds,
+with up to 40 seconds per attempt. IPv6, Proton VPN, VPN Gate and then Firefox IP
+Protection get their first slots before a second VPN Gate candidate. Each IPv6 preset is used only
 for a temporary WARP session. The configured long-term endpoint stays unchanged.
 
-The first session that completes its migration wins. Completed means that
+In **Proxy → WARP exit region → Country**, turn on **Verify the country before allowing WARP traffic**
+to require a positive WARP trace for each usable IP family before the carrier
+is admitted. Verification uses a private stack over the migrated session.
+An unknown or different country rejects that candidate. A physical network
+change starts a fresh admission instead of reusing an unchecked path.
+The setting stays with the country selection when switching countries from Home.
+Direct rules are unaffected. A separate tunnel DNS check retries after one
+and three seconds and reports a DNS failure without changing the country.
+On Android 11 and later, a second check asks Android to resolve the same
+name on Usque’s own VPN after verification. It skips private DNS, custom
+domain routing, and networks whose VPN owner or split DNS cannot be confirmed.
+An Android-specific failure is labeled **Android**. Neither check switches
+to the physical resolver.
+
+With only VPN Gate available, Android can precheck a downloaded TCP endpoint
+over the current WARP session. Cancel a single-server warning to keep the
+old connection, or continue to attempt the switch. See [VPN Gate](VPN_GATE.md#temporary-use-for-regional-warp)
+for timing and selection. In the phone picker, an exact two-letter code sorts
+first. Press Enter to choose it with the keyboard open.
+
+By default, the first session that completes its migration wins. Completed means that
 Cloudflare has acknowledged a full-sized packet sent directly from your network.
 Usque stops that helper, cancels the other attempts, waits for their cleanup and
 then forwards WARP traffic at once.
 
-The country is checked over the running session. Selecting Japan, for example,
+In this default mode the country is checked over the running session. Selecting Japan, for example,
 expects `loc=JP` with WARP active from Cloudflare's trace endpoint at `1.1.1.1`,
 or at `2606:4700:4700::1111` when WARP has no IPv4. A failed lookup is repeated
 twice within a few seconds. Then:
@@ -221,7 +245,7 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
    除非开启**直连此节点**，Proton VPN 和 VPN Gate 节点都经一条私有 WARP（MASQUE）连接访问。
    Firefox IP Protection 通过受保护的物理网络套接字和物理网络 DNS 直连 Mozilla 的 Fastly `CONNECT-UDP` 中继，因此 Fastly 在建连阶段能看到你的 IP 与 WARP 端点，但不会转发你的应用流量。
 2. 随后同一条 WARP 连接迁回你的网络，直连 Cloudflare 官方端点。
-3. 辅助节点断开，WARP 开始承载流量。随后核验出口国家，不是所选国家时自动切换到其他辅助节点并重新连接。
+3. 默认情况下，辅助节点断开，WARP 开始承载流量。随后核验出口国家，不是所选国家时自动切换到其他辅助节点并重新连接。
 
 | | WARP 出口地区 | [链式代理](CHAIN_PROXY.md) |
 | --- | --- | --- |
@@ -255,7 +279,7 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
 | --- | --- |
 | 未连接 | 已选的出口：目标国家、指定的辅助节点，或链式出口及其来源；未指定时为**默认出口**。 |
 | 正在连接或重连到某国家 | **正在寻找**某国家**出口**、第几个节点（共几个）以及剩余时间。已连接时换国家，重连期间显示新选的国家，而非被替换的会话。 |
-| 已连接到指定国家 | 所选国家，并标记 **WARP**，下方显示**直连 Cloudflare WARP**。国家在后台核验，出口不在所选国家时自动切换到其他辅助节点并重新连接。 |
+| 已连接到指定国家 | 先显示**正在验证出口**和目标国家，确认后显示实测国家和 **WARP**。无法确认时显示**出口位置未确认**，错区时切换辅助节点。 |
 | 已通过默认出口连接 | 实测出口，并标记 **WARP**。 |
 | 已通过指定辅助节点连接 | 实测出口，并标记**手动**，下方显示**直连 Cloudflare WARP**。 |
 | 链式代理 | 出口国家或配置名称，并标记来源，例如 **VPN Gate**。Proton VPN 显示所选服务器的国旗和城市，尚未确定服务器时显示**自动选择**。连接后显示实测出口 IP，无法测得时显示**出口位置未确认**。 |
@@ -287,20 +311,35 @@ Usque 不会自行改用其他国家。
 | VPN Gate | 仍在公开池中、配置受支持且过去 24 小时内验证通过的节点，按公网 IP 去重。最新一批上游列表缺少某个节点，不影响其在公开池中的有效验证。 |
 | Firefox IP Protection | 登录后按国家计入每个合格的 Mozilla/Fastly 中继节点，支持桌面端和 Android 的 Smart 按国家选点。 |
 
-Firefox IP Protection 在用户同意并登录后（Windows、Linux 和 Android 支持应用内 WebView WebChannel 网页登录，全平台支持邮箱密码及邮箱验证码/TOTP/解锁码直登），将合格节点按国家加入列表。OAuth 刷新令牌按 WARP 账号加密保存在本机，自动刷新访问令牌并在首次使用时自动激活免费 IP Protection 资格，重启后保持有效，移除来源或清除应用数据后立即撤销并删除。每个节点尝试仅签发一次短时 Guardian ProxyPass，仅针对 Fastly 允许的 UDP 端口（`80`、`443`、`3478`、`8080`、`8443`、`49152–65534`），在 VPN 启动期通过物理网络 DNS 与受保护套接字访问 Guardian 和 Fastly，且自动多端点错峰竞速中的后续候选不会重复消耗通行证或中止在途握手。
+Firefox IP Protection 在用户同意并通过原生应用内 WebView WebChannel 网页登录后（Windows 使用 WebView2、macOS 使用系统 `WKWebView`、Linux 使用系统 WebKitGTK、Android 使用系统 WebView），将合格节点按国家加入列表。OAuth 刷新令牌按 WARP 账号加密保存在本机，自动刷新访问令牌并在首次使用时自动激活免费 IP Protection 资格，重启后保持有效，移除来源或清除应用数据后立即撤销并删除。每个节点尝试仅签发一次短时 Guardian ProxyPass，仅针对 Fastly 允许的 UDP 端口（`80`、`443`、`3478`、`8080`、`8443`、`49152–65534`），在 VPN 启动期通过物理网络 DNS 与受保护套接字访问 Guardian 和 Fastly，且自动多端点错峰竞速中的后续候选不会重复消耗通行证或中止在途握手。在自动端点模式下遇到临时中继或迁移故障时，Smart 会在本轮预算内对该 Firefox 节点额外重试最多两次，并自动避开刚失败的 IPv6 地址族或 IPv4 WARP 端点。
 
 VPN Gate 列表首次由用户手动下载。已有目录后，打开地区页时若缓存超过 1 小时就会自动刷新。连接时若目标地区没有合格节点，也会尝试通过 WARP 刷新已有目录。
 
 Smart 同时启动所有可用来源。即使最后由其他来源胜出，也可能已联系 Proton VPN 和 VPN Gate 志愿者节点。
 首页和设置页会显示本轮进度，建连后显示胜出来源的类型，例如**经 Proton VPN 建立**。对外只提供来源类型和国家代码，不包含节点地址、名称、标识或账号。
-每个来源同时最多尝试一个节点。整轮最多 5 个候选、120 秒，每次最多 40 秒。
-同一时刻通过或争用剩余名额时，按内置 IPv6、Proton VPN、VPN Gate、已启用的 Firefox IP Protection 的顺序处理。
+首次按国家连接时，VPN Gate 最多同时尝试两个不同节点，并行准备配置、建立 OpenVPN 连接及迁移 WARP 会话。
+进度中的节点数表示已启动尝试的数量，不能据此判断哪个节点胜出。可能刷新目录的恢复轮次及其他来源仍各自逐个尝试。
+整轮最多 5 个候选、120 秒，每次最多 40 秒。内置 IPv6、Proton VPN、VPN Gate 和已启用的 Firefox IP Protection
+依次获得首个尝试名额，有剩余名额才启动第二个 VPN Gate 候选。
 内置 IPv6 仅供 Smart 建立临时 WARP 会话，原有长期端点设置保持不变。
 
-最先完成迁移的会话胜出。完成迁移是指 Cloudflare 已确认收到从你的网络直接发出的完整大小数据包。
+在**代理 → WARP 出口地区 → 按国家**中开启**核验国家或地区后才放行 WARP 流量**，每条候选会话迁移后先在独立协议栈内核验可用的 IP 类型。
+未确认、国家不符均拒绝该候选。换网时重新建连并核验。从首页切换国家保留此选项。直连规则保持不变。
+应用另行检查隧道内 DNS，失败后间隔 1 秒、3 秒重试，仍有问题时单独提示，不因此切换国家。
+Android 11 及以上还会在地区核验通过后，请系统通过 Usque 自己的 VPN 解析同一域名。
+启用了私人 DNS、自定义域名分流，或无法确认 VPN 归属及分流 DNS 时跳过该项。
+系统解析失败时提示会标明 **Android**。两项检查均不会改用物理网络解析。
+
+只有 VPN Gate 提供目标地区时，Android 可在确认后通过现有 WARP 预检下载的 TCP 配置。仅有一个节点且预检失败时，可取消保留当前连接或继续尝试。
+Smart 优先尝试本机近期核验成功的节点，暂时降低失败节点的优先级，再按最新上游列表、两小时一档的验证时间和延迟排序。
+VPN Gate 辅助节点的 OpenVPN 首次响应最多等待 4 秒。经该节点首次发出 QUIC 数据后，所有 WARP 端点共用 2.5 秒首包回应窗口。
+超时会清理该节点并尝试下一候选，重传不延长等待。无响应也可能是丢包，不能仅凭超时判断节点屏蔽 QUIC。
+手机上搜索两位地区码时精确匹配置顶，可以按回车直接选择。
+
+默认情况下，最先完成迁移的会话胜出。完成迁移是指 Cloudflare 已确认收到从你的网络直接发出的完整大小数据包。
 Usque 断开该辅助节点，取消其余尝试并等待清理完成，随后立即放行 WARP 流量。
 
-国家在会话运行期间核验。以日本为例，Cloudflare 的 trace 接口需返回 WARP 已启用且 `loc=JP`。
+默认模式在会话运行期间核验国家。以日本为例，Cloudflare 的 trace 接口需返回 WARP 已启用且 `loc=JP`。
 查询地址为 `1.1.1.1`，WARP 没有 IPv4 时改用 `2606:4700:4700::1111`。查询失败时，几秒内再重复两次。结果分三种：
 
 - **国家相符：**记入**最近使用**。
@@ -342,7 +381,7 @@ Usque 断开该辅助节点，取消其余尝试并等待清理完成，随后�
 - 在**配置**中编辑[场景](SCENARIOS.md)，可保存 Smart 的目标地区，或手动辅助节点引用和适用的直连选项。
   场景不保存实测地区或 Smart 自动选中的节点，应用场景保留全局入口开关。
 - 换网时暂停 WARP 转发。如果 Wi-Fi 已断开而蜂窝网络尚未就绪，Usque 会等待网络恢复，期间不消耗辅助节点尝试次数。
-  网络就绪后优先迁移原 H3 会话，恢复流量后重新查询出口。Smart 发现出口已在其他国家时开始新一轮。
+  未开启严格核验时，网络就绪后优先迁移原 H3 会话，恢复流量后重新查询出口。Smart 发现出口已在其他国家时开始新一轮。
   手动模式保留建连时的辅助节点位置，并更新 WARP 出口国家。查询结果不含国家时，清除旧的出口观测值。
   迁移失败、原会话丢失时重新执行完整流程，手动模式重新测量同一辅助节点。主动断开会取消恢复。首次建连和手动指定节点仍有尝试上限。
 - Smart 已经承载流量后，临时故障会触发新一轮尝试。重试间隔从 5 秒逐步增加到 60 秒，无可用节点时等待 60 秒。

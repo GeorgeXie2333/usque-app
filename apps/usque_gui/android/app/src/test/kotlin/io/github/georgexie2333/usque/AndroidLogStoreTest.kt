@@ -12,6 +12,89 @@ import java.util.concurrent.Executor
 
 class AndroidLogStoreTest {
     @Test
+    fun successfulBindRecoveryLeavesEvidenceWithoutAttributingAnotherConnection() {
+        val directory = Files.createTempDirectory("usque-bind-retry").toFile()
+        try {
+            val store = AndroidLogStore(directory, Executor(Runnable::run))
+            store.recordBindRetry(-1L, true)
+            store.recordBindRetry(7L, false)
+            store.recordBindRetry(8L, true)
+            val snapshot = checkNotNull(AndroidLogStore.fromMap(store.capture().get().toMap()))
+            val records =
+                snapshot.lines
+                    .trim()
+                    .lines()
+                    .map(::JSONObject)
+            assertEquals(listOf("ipv4", "ipv6"), records.map { it.getString("address_family") })
+            assertEquals(listOf(7L, 8L), records.map { it.getLong("network_generation") })
+            for (entry in records) {
+                assertEquals("SOCKET_BIND_RETRY", entry.getString("event"))
+                assertEquals("RETRY_SOCKET", entry.getString("recovery_decision"))
+                assertEquals("socket_connect", entry.getString("failure_stage"))
+                assertFalse(entry.has("connection_instance_id"))
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun setupRecoveryKeepsOnlyCorrelatedAllowlistedEvidenceThroughExport() {
+        val directory = Files.createTempDirectory("usque-bind-log").toFile()
+        try {
+            val store = AndroidLogStore(directory, Executor(Runnable::run))
+            val failure =
+                ServiceSnapshotState.FailureFields(
+                    code = "SOCKET_AFFINITY_INVALID",
+                    stage = "socket_connect",
+                    addressFamily = "ipv6",
+                    sanitizedDetail = "socket_bind_exhausted",
+                )
+            store.record(
+                AndroidLogStore.Event.CONNECTION_FAILED,
+                errorType = failure.code,
+                networkGeneration = 8L,
+                failure = failure,
+                decision = AndroidLogStore.RecoveryDecision.WAIT_FOR_NETWORK_CHANGE,
+            )
+            val captured = store.capture().get()
+            val line = JSONObject(checkNotNull(AndroidLogStore.fromMap(captured.toMap())).lines)
+            assertEquals(8L, line.getLong("network_generation"))
+            assertEquals("socket_connect", line.getString("failure_stage"))
+            assertEquals("ipv6", line.getString("address_family"))
+            assertEquals("socket_bind_exhausted", line.getString("failure_reason"))
+            assertEquals("WAIT_FOR_NETWORK_CHANGE", line.getString("recovery_decision"))
+            for ((key, bad) in listOf(
+                "failure_stage" to "socket_protection",
+                "error_code" to "INTERNAL",
+                "address_family" to "192.0.2.9",
+                "failure_reason" to "private.example:443",
+                "recovery_decision" to "token=secret",
+            )) {
+                val invalid = JSONObject(line.toString()).put(key, bad)
+                val imported = AndroidLogStore.fromMap(mapOf("lines" to invalid.toString()))
+                assertEquals("", checkNotNull(imported).lines)
+            }
+            store.record(
+                AndroidLogStore.Event.CONNECTION_FAILED,
+                errorType = failure.code,
+                failure =
+                    failure.copy(
+                        stage = "private",
+                        addressFamily = "192.0.2.9",
+                        sanitizedDetail = "token=secret",
+                    ),
+            )
+            val written = store.capture().get().lines
+            assertFalse(written.contains("private"))
+            assertFalse(written.contains("192.0.2.9"))
+            assertFalse(written.contains("secret"))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun activeTailWinsTheBudgetEvenWhenAnArchiveHasALaterFileTime() {
         val directory = Files.createTempDirectory("usque-log-clock-test").toFile()
         try {

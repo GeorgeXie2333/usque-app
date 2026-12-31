@@ -100,6 +100,7 @@ async fn start_supervisor(
     let mut identity = identity;
     if smart {
         profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+            strict: false,
             country: "JP".into(),
             enabled: true,
             direct: false,
@@ -423,6 +424,7 @@ async fn smart_backoff_keeps_direct_tcp_udp_and_dns_with_proxy_blocked() {
     profile.frontends.socks5 = false;
     profile.kill_switch = true;
     profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+        strict: false,
         country: "JP".into(),
         enabled: true,
         direct: false,

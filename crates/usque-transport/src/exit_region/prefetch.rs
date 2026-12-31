@@ -40,10 +40,24 @@ impl RegionPrefetch {
     /// Called in the WARP runtime with an already authorized session. The
     /// selected country is the sole input to normal public-pool ranking.
     pub fn start(&self, account: uuid::Uuid, country: &str, root: &Path, network: InternalNetwork) {
+        self.start_checked(account, country, root, network, None);
+    }
+
+    /// Only a confirmed Android switch can request a reachability check.
+    /// A speculative hint must never contact a volunteer.
+    pub fn start_checked(
+        &self,
+        account: uuid::Uuid,
+        country: &str,
+        root: &Path,
+        network: InternalNetwork,
+        reply: Option<std::sync::mpsc::SyncSender<bool>>,
+    ) {
         let mut slot = self.slot();
-        if slot
-            .as_ref()
-            .is_some_and(|job| job.matches(account, country, root))
+        if reply.is_none()
+            && slot
+                .as_ref()
+                .is_some_and(|job| job.matches(account, country, root))
         {
             return;
         }
@@ -56,18 +70,38 @@ impl RegionPrefetch {
         let task = tokio::spawn(async move {
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
-            let downloader = DirectoryDownloader::new(store);
+            let downloader = DirectoryDownloader::new(store.clone());
             let result = tokio::select! {
                 biased;
                 _ = network.cancelled() => return None,
                 _ = tokio::time::sleep(Duration::from_secs(8)) => return None,
-                result = downloader.prefetch_region_node(&target, &network, &cancel) => result.ok().flatten(),
+                result = downloader.prefetch_region_node(&target, &network, &cancel) => result,
             };
-            if network.probe_generation() == Some(stamp) {
-                result
-            } else {
-                None
+            if network.probe_generation() != Some(stamp) {
+                return None;
             }
+            if let Some(reply) = reply {
+                let mut ready = matches!(result, Ok(Some(_)));
+                if let Ok(Some(node)) = &result
+                    && let Some(addr) = node.tcp_endpoint()
+                {
+                    let until = Instant::now() + Duration::from_millis(1600);
+                    ready = tokio::select! {
+                        biased;
+                        _ = network.cancelled() => return None,
+                        reached = tokio::time::timeout_at(until,network.connect_carrier(addr,&cancel,until)) =>
+                            matches!(reached,Ok(Ok(_))),
+                    };
+                    if network.probe_generation() != Some(stamp) {
+                        return None;
+                    }
+                    if !ready {
+                        store.observe_region_node(node.id(), false);
+                    }
+                }
+                let _ = reply.try_send(ready);
+            }
+            result.ok().flatten()
         });
         *slot = Some(Job {
             account,
@@ -133,6 +167,7 @@ mod tests {
     async fn only_the_matching_smart_intent_can_claim_a_live_hint_once() {
         let profile = Profile {
             exit_region: Some(Box::new(ExitRegionSettings {
+                strict: false,
                 enabled: true,
                 country: "JP".into(),
                 direct: false,

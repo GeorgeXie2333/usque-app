@@ -103,6 +103,7 @@ async fn only_a_confirmed_physical_ipv6_route_can_start_a_temporary_preset() {
     identity.entitlement = Some(ConsumerEntitlement::Free);
     let mut profile = Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
+            strict: false,
             enabled: true,
             country: "US".into(),
             node: None,

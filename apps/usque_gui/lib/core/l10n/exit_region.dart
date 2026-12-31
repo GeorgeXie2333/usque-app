@@ -1,6 +1,13 @@
 // Region copy uses the same locale identifiers as the country picker.
 const kExitRegionCatalogs = <String, Map<String, String>>{
   'en': {
+    'region_strict': "Verify the country before allowing WARP traffic",
+    'region_preflight_failed':
+        "The only server did not pass the check. Cancel to keep your current connection, or continue to try switching.",
+    'region_single': "Only 1 server",
+    'region_quic_silent': "No QUIC reply through this server.",
+    'region_migration': "Moving to direct WARP",
+    'region_dns_failed': "DNS lookup failed",
     'firefox_path':
         "Fastly can see your IP and the WARP server, even if a different source wins. It does not carry your apps’ traffic.",
     'firefox_smart':
@@ -100,6 +107,12 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Advanced: always use one temporary server to open WARP, without choosing a country. Only the server's location at setup is shown; the final WARP exit may be elsewhere.",
   },
   'zh_CN': {
+    'region_strict': "核验国家或地区后才放行 WARP 流量",
+    'region_preflight_failed': "唯一的辅助节点未通过预检。取消可保留当前连接，继续将尝试切换。",
+    'region_single': "仅 1 个节点",
+    'region_quic_silent': "通过此节点未收到 QUIC 响应。",
+    'region_migration': "正在迁回直连 WARP",
+    'region_dns_failed': "DNS 解析失败",
     'firefox_path': "即使其他来源胜出，Fastly 也可能看到你的 IP 和 WARP 服务器地址。应用流量不经过它。",
     'firefox_smart': "Smart 会在 120 秒内从可用来源尝试最多 5 个节点，使用最先连通的节点。",
     'firefox_signin': "登录 Mozilla 账号",
@@ -182,6 +195,12 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "高级：固定用一个辅助节点建立 WARP 连接，不指定国家。只显示建连时节点的实测地区，最终出口可能位于其他地区。",
   },
   'zh_TW': {
+    'region_strict': "確認國家或地區後才允許 WARP 流量",
+    'region_preflight_failed': "唯一的輔助節點未通過預先檢查。取消可保留目前連線，繼續將嘗試切換。",
+    'region_single': "僅 1 個節點",
+    'region_quic_silent': "透過此節點未收到 QUIC 回應。",
+    'region_migration': "正在切至直連 WARP",
+    'region_dns_failed': "DNS 解析失敗",
     'firefox_path': "即使其他來源勝出，Fastly 也可能看到你的 IP 和 WARP 伺服器位址。應用程式流量不經過它。",
     'firefox_smart': "Smart 會在 120 秒內從可用來源嘗試最多 5 個節點，使用最先連通的節點。",
     'firefox_signin': "登入 Mozilla 帳號",
@@ -264,6 +283,12 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
   },
   'zh_HK': {
+    'region_strict': "確認國家或地區後才允許 WARP 流量",
+    'region_preflight_failed': "唯一的輔助節點未通過預先檢查。取消可保留目前連線，繼續將嘗試切換。",
+    'region_single': "只有 1 個節點",
+    'region_quic_silent': "透過此節點未收到 QUIC 回應。",
+    'region_migration': "正在切換至直連 WARP",
+    'region_dns_failed': "DNS 解析失敗",
     'firefox_path': "即使最終選用其他來源，Fastly 亦可能看到你的 IP 及 WARP 伺服器地址。應用程式流量不會經過它。",
     'firefox_smart': "Smart 會在 120 秒內嘗試最多 5 個可用節點，選用最先連通的節點。",
     'firefox_signin': "登入 Mozilla 帳戶",
@@ -346,6 +371,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
   },
   'ja': {
+    'region_strict': "国の確認後にのみ WARP 通信を許可",
+    'region_preflight_failed':
+        "唯一のサーバーが事前確認に失敗しました。キャンセルで現在の接続を維持し、続行で切り替えを試します。",
+    'region_single': "サーバーは 1 台のみ",
+    'region_quic_silent': "このサーバー経由で QUIC 応答がありません。",
+    'region_migration': "WARP 直結に移行中",
+    'region_dns_failed': "DNS 解決に失敗",
     'firefox_path':
         "他の接続元が選ばれても、Fastly には IP と WARP サーバーが見えることがあります。アプリの通信は経由しません。",
     'firefox_smart': "Smart は 120 秒以内に最大 5 台の利用可能なサーバーを試し、最初に接続できたものを使います。",
@@ -435,6 +467,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "詳細設定：国を選ばず、特定の一時サーバーで WARP 接続を開きます。表示されるのは接続時に確認したサーバーの地域のみで、最終的な出口は別の地域になる場合があります。",
   },
   'ko': {
+    'region_strict': "국가 확인 후에만 WARP 트래픽 허용",
+    'region_preflight_failed':
+        "유일한 서버의 사전 확인에 실패했습니다. 취소하면 현재 연결을 유지하고 계속하면 전환을 시도합니다.",
+    'region_single': "서버 1개만 있음",
+    'region_quic_silent': "이 서버에서 QUIC 응답이 없습니다.",
+    'region_migration': "WARP 직접 연결로 전환 중",
+    'region_dns_failed': "DNS 조회 실패",
     'firefox_path':
         "다른 공급원이 선택되어도 Fastly는 IP와 WARP 서버를 볼 수 있습니다. 앱 트래픽은 통과하지 않습니다.",
     'firefox_smart': "Smart는 120초 동안 사용 가능한 서버를 최대 5개까지 시도하고 먼저 연결된 서버를 사용합니다.",
@@ -523,6 +562,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "고급: 국가를 지정하지 않고 특정 임시 서버 하나로 WARP 연결을 엽니다. 연결 시 측정한 서버 위치만 표시되며 최종 출구는 다를 수 있습니다.",
   },
   'es': {
+    'region_strict': "Verificar el país antes de permitir tráfico WARP",
+    'region_preflight_failed':
+        "El único servidor no pasó la comprobación. Cancela para conservar la conexión o continúa para intentar cambiarla.",
+    'region_single': "Solo 1 servidor",
+    'region_quic_silent': "Sin respuesta QUIC a través de este servidor.",
+    'region_migration': "Pasando a WARP directo",
+    'region_dns_failed': "Error de resolución DNS",
     'firefox_path':
         "Fastly puede ver tu IP y el servidor de WARP aunque se use otra fuente. No transmite el tráfico de tus apps.",
     'firefox_smart':
@@ -624,6 +670,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avanzado: usa siempre un servidor temporal para abrir WARP, sin elegir país. Solo se muestra la ubicación del servidor durante la conexión; la salida final de WARP puede estar en otro lugar.",
   },
   'pt': {
+    'region_strict': "Verificar o país antes de permitir tráfego WARP",
+    'region_preflight_failed':
+        "O único servidor não passou na verificação. Cancele para manter a conexão atual ou continue para tentar mudar.",
+    'region_single': "Apenas 1 servidor",
+    'region_quic_silent': "Nenhuma resposta QUIC por este servidor.",
+    'region_migration': "Mudando para WARP direto",
+    'region_dns_failed': "Falha na resolução DNS",
     'firefox_path':
         "A Fastly pode ver seu IP e o servidor WARP mesmo se outra fonte for usada. O tráfego dos apps não passa por ela.",
     'firefox_smart':
@@ -725,6 +778,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avançado: sempre usa um servidor temporário para abrir o WARP, sem escolher país. Só a localização do servidor na conexão é exibida; a saída final do WARP pode estar em outro lugar.",
   },
   'fr': {
+    'region_strict': "Vérifier le pays avant d’autoriser le trafic WARP",
+    'region_preflight_failed':
+        "Le seul serveur a échoué au contrôle. Annulez pour garder la connexion actuelle ou continuez pour tenter le changement.",
+    'region_single': "Un seul serveur",
+    'region_quic_silent': "Aucune réponse QUIC via ce serveur.",
+    'region_migration': "Passage à WARP en direct",
+    'region_dns_failed': "Échec de la résolution DNS",
     'firefox_path':
         "Fastly peut voir votre IP et le serveur WARP même si une autre source est retenue. Le trafic des applications ne passe pas par Fastly.",
     'firefox_smart':
@@ -826,6 +886,14 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avancé : utilise toujours un serveur temporaire pour ouvrir WARP, sans choisir de pays. Seule la position du serveur à la connexion est affichée ; la sortie WARP finale peut se trouver ailleurs.",
   },
   'nl': {
+    'region_strict':
+        "Controleer het land voordat WARP-verkeer wordt toegestaan",
+    'region_preflight_failed':
+        "De enige server kwam niet door de controle. Annuleer om de verbinding te behouden of ga door om te wisselen.",
+    'region_single': "Slechts 1 server",
+    'region_quic_silent': "Geen QUIC-antwoord via deze server.",
+    'region_migration': "Overstappen op directe WARP-verbinding",
+    'region_dns_failed': "DNS-omzetting mislukt",
     'firefox_path':
         "Fastly kan je IP en de WARP-server zien, ook als een andere bron wordt gekozen. Je appverkeer loopt er niet doorheen.",
     'firefox_smart':
@@ -929,6 +997,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Geavanceerd: gebruikt altijd één tijdelijke server om WARP te openen, zonder land te kiezen. Alleen de locatie van de server bij het verbinden wordt getoond; de uiteindelijke WARP-uitgang kan elders liggen.",
   },
   'tr': {
+    'region_strict': "WARP trafiğine izin vermeden önce ülkeyi doğrula",
+    'region_preflight_failed':
+        "Tek sunucu denetimden geçemedi. Bağlantıyı korumak için iptal edin veya geçişi denemek için devam edin.",
+    'region_single': "Yalnızca 1 sunucu",
+    'region_quic_silent': "Bu sunucudan QUIC yanıtı alınamadı.",
+    'region_migration': "Doğrudan WARP bağlantısına geçiliyor",
+    'region_dns_failed': "DNS çözümlemesi başarısız",
     'firefox_path':
         "Başka bir kaynak seçilse bile Fastly IP adresinizi ve WARP sunucusunu görebilir. Uygulama trafiği Fastly üzerinden geçmez.",
     'firefox_smart':
@@ -1030,6 +1105,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Gelişmiş: Ülke seçmeden WARP'ı açmak için her zaman tek bir geçici sunucu kullanır. Yalnızca bağlantı sırasındaki sunucu konumu gösterilir; son WARP çıkışı başka yerde olabilir.",
   },
   'ru': {
+    'region_strict': "Разрешать трафик WARP только после проверки страны",
+    'region_preflight_failed':
+        "Единственный сервер не прошёл проверку. Отмените действие, чтобы сохранить соединение, или продолжите для попытки переключения.",
+    'region_single': "Только 1 сервер",
+    'region_quic_silent': "Нет ответа QUIC через этот сервер.",
+    'region_migration': "Переход на прямое подключение WARP",
+    'region_dns_failed': "Ошибка DNS",
     'firefox_path':
         "Даже если выбран другой источник, Fastly может видеть ваш IP и сервер WARP. Трафик приложений не идёт через Fastly.",
     'firefox_smart':
@@ -1130,6 +1212,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Расширенно: всегда использует один временный сервер для открытия WARP, без выбора страны. Показывается только местоположение сервера при подключении; итоговый выход WARP может быть в другом месте.",
   },
   'de': {
+    'region_strict': "Land vor der Freigabe des WARP-Datenverkehrs prüfen",
+    'region_preflight_failed':
+        "Der einzige Server hat die Prüfung nicht bestanden. Abbrechen behält die Verbindung bei, Fortfahren versucht den Wechsel.",
+    'region_single': "Nur 1 Server",
+    'region_quic_silent': "Keine QUIC-Antwort über diesen Server.",
+    'region_migration': "Wechsel zur direkten WARP-Verbindung",
+    'region_dns_failed': "DNS-Auflösung fehlgeschlagen",
     'firefox_path':
         "Fastly kann deine IP und den WARP-Server sehen, auch wenn eine andere Quelle gewählt wird. App-Daten laufen nicht über Fastly.",
     'firefox_smart':
@@ -1231,6 +1320,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Erweitert: Öffnet WARP immer über einen bestimmten temporären Server, ohne Land. Angezeigt wird nur der Standort des Servers beim Verbindungsaufbau; der endgültige WARP-Ausgang kann woanders liegen.",
   },
   'fa': {
+    'region_strict': "ترافیک WARP فقط پس از تأیید کشور مجاز باشد",
+    'region_preflight_failed':
+        "تنها سرور در بررسی اولیه ناموفق بود. برای حفظ اتصال لغو کنید یا برای تغییر ادامه دهید.",
+    'region_single': "فقط ۱ سرور",
+    'region_quic_silent': "پاسخ QUIC از این سرور دریافت نشد.",
+    'region_migration': "تغییر به اتصال مستقیم WARP",
+    'region_dns_failed': "خطای جستجوی DNS",
     'firefox_path':
         "حتی اگر منبع دیگری انتخاب شود، Fastly ممکن است IP و سرور WARP را ببیند. ترافیک برنامه‌ها از آن عبور نمی‌کند.",
     'firefox_smart':
@@ -1332,6 +1428,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "پیشرفته: بدون انتخاب کشور، همیشه از یک سرور موقت برای باز کردن WARP استفاده می‌کند. فقط مکان سرور در زمان اتصال نمایش داده می‌شود؛ خروجی نهایی WARP ممکن است جای دیگری باشد.",
   },
   'ar': {
+    'region_strict': "التحقق من البلد قبل السماح بحركة WARP",
+    'region_preflight_failed':
+        "لم يجتز الخادم الوحيد الفحص. ألغِ للاحتفاظ بالاتصال الحالي أو تابع لمحاولة التبديل.",
+    'region_single': "خادم واحد فقط",
+    'region_quic_silent': "لا توجد استجابة QUIC عبر هذا الخادم.",
+    'region_migration': "التبديل إلى اتصال WARP المباشر",
+    'region_dns_failed': "فشل بحث DNS",
     'firefox_path':
         "قد ترى Fastly عنوان IP وخادم WARP حتى إذا اختير مصدر آخر. لا تمر بيانات التطبيقات عبرها.",
     'firefox_smart':
@@ -1430,6 +1533,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'متقدم: يستخدم دائمًا خادمًا مؤقتًا واحدًا لفتح WARP دون اختيار بلد. يُعرض موقع الخادم عند الاتصال فقط، وقد يكون مخرج WARP النهائي في مكان آخر.',
   },
   'id': {
+    'region_strict': "Verifikasi negara sebelum mengizinkan lalu lintas WARP",
+    'region_preflight_failed':
+        "Satu-satunya server gagal diperiksa. Batalkan untuk mempertahankan koneksi atau lanjutkan untuk mencoba beralih.",
+    'region_single': "Hanya 1 server",
+    'region_quic_silent': "Tidak ada respons QUIC melalui server ini.",
+    'region_migration': "Beralih ke WARP langsung",
+    'region_dns_failed': "Pencarian DNS gagal",
     'firefox_path':
         "Fastly dapat melihat IP dan server WARP meski sumber lain dipilih. Trafik aplikasi tidak melewati Fastly.",
     'firefox_smart':
@@ -1532,6 +1642,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'Lanjutan: selalu memakai satu server sementara untuk membuka WARP, tanpa memilih negara. Hanya lokasi server saat terhubung yang ditampilkan; pintu keluar WARP akhir bisa berada di tempat lain.',
   },
   'it': {
+    'region_strict': "Verifica il paese prima di consentire il traffico WARP",
+    'region_preflight_failed':
+        "L’unico server non ha superato il controllo. Annulla per mantenere la connessione o continua per provare a cambiare.",
+    'region_single': "Solo 1 server",
+    'region_quic_silent': "Nessuna risposta QUIC tramite questo server.",
+    'region_migration': "Passaggio a WARP diretto",
+    'region_dns_failed': "Risoluzione DNS non riuscita",
     'firefox_path':
         "Fastly può vedere il tuo IP e il server WARP anche se viene scelta un’altra fonte. Il traffico delle app non passa da Fastly.",
     'firefox_smart':
@@ -1633,6 +1750,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avanzato: usa sempre un server temporaneo per aprire WARP, senza scegliere un paese. Viene mostrata solo la posizione del server durante la connessione; l’uscita WARP finale può trovarsi altrove.",
   },
   'pl': {
+    'region_strict': "Sprawdź kraj przed zezwoleniem na ruch WARP",
+    'region_preflight_failed':
+        "Jedyny serwer nie przeszedł kontroli. Anuluj, aby zachować połączenie, lub kontynuuj, aby spróbować je zmienić.",
+    'region_single': "Tylko 1 serwer",
+    'region_quic_silent': "Brak odpowiedzi QUIC przez ten serwer.",
+    'region_migration': "Przełączanie na bezpośrednie połączenie WARP",
+    'region_dns_failed': "Błąd rozpoznawania DNS",
     'firefox_path':
         "Fastly może zobaczyć Twój adres IP i serwer WARP, nawet jeśli wybrane zostanie inne źródło. Ruch aplikacji nie przechodzi przez Fastly.",
     'firefox_smart':
@@ -1733,6 +1857,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Zaawansowane: zawsze używa jednego serwera tymczasowego do otwarcia WARP, bez wyboru kraju. Widać tylko lokalizację serwera przy łączeniu; końcowe wyjście WARP może być gdzie indziej.",
   },
   'th': {
+    'region_strict': "ตรวจสอบประเทศก่อนอนุญาตการรับส่งข้อมูล WARP",
+    'region_preflight_failed':
+        "เซิร์ฟเวอร์เดียวที่มีไม่ผ่านการตรวจสอบ ยกเลิกเพื่อคงการเชื่อมต่อปัจจุบันหรือดำเนินการต่อเพื่อลองเปลี่ยน",
+    'region_single': "มีเพียง 1 เซิร์ฟเวอร์",
+    'region_quic_silent': "ไม่มีการตอบกลับ QUIC ผ่านเซิร์ฟเวอร์นี้",
+    'region_migration': "กำลังเปลี่ยนเป็น WARP โดยตรง",
+    'region_dns_failed': "ค้นหา DNS ไม่สำเร็จ",
     'firefox_path':
         "Fastly อาจเห็น IP และเซิร์ฟเวอร์ WARP แม้จะใช้แหล่งอื่น ข้อมูลแอปจะไม่ผ่าน Fastly",
     'firefox_smart':
@@ -1832,6 +1963,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'ขั้นสูง: ใช้เซิร์ฟเวอร์ชั่วคราวเครื่องเดียวเปิด WARP เสมอโดยไม่เลือกประเทศ แสดงเฉพาะตำแหน่งเซิร์ฟเวอร์ขณะเชื่อมต่อ ทางออก WARP สุดท้ายอาจอยู่ที่อื่น',
   },
   'uk': {
+    'region_strict': "Дозволяти трафік WARP лише після перевірки країни",
+    'region_preflight_failed':
+        "Єдиний сервер не пройшов перевірку. Скасуйте, щоб зберегти з’єднання, або продовжте для спроби перемикання.",
+    'region_single': "Лише 1 сервер",
+    'region_quic_silent': "Немає відповіді QUIC через цей сервер.",
+    'region_migration': "Перехід на пряме з’єднання WARP",
+    'region_dns_failed': "Помилка пошуку DNS",
     'firefox_path':
         "Fastly може бачити вашу IP-адресу й сервер WARP, навіть якщо вибрано інше джерело. Трафік застосунків не проходить через Fastly.",
     'firefox_smart':
@@ -1933,6 +2071,13 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Розширено: завжди використовує один тимчасовий сервер для відкриття WARP, без вибору країни. Показується лише розташування сервера під час підключення; остаточний вихід WARP може бути деінде.",
   },
   'vi': {
+    'region_strict': "Xác minh quốc gia trước khi cho phép lưu lượng WARP",
+    'region_preflight_failed':
+        "Máy chủ duy nhất không vượt qua kiểm tra. Hủy để giữ kết nối hiện tại hoặc tiếp tục để thử chuyển.",
+    'region_single': "Chỉ có 1 máy chủ",
+    'region_quic_silent': "Không nhận được phản hồi QUIC qua máy chủ này.",
+    'region_migration': "Đang chuyển sang WARP trực tiếp",
+    'region_dns_failed': "Tra cứu DNS thất bại",
     'firefox_path':
         "Fastly có thể thấy IP và máy chủ WARP dù nguồn khác được chọn. Lưu lượng ứng dụng không đi qua Fastly.",
     'firefox_smart':

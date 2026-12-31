@@ -211,6 +211,16 @@ impl InternalNetwork {
             }
         }
     }
+    /// Check only the tunnel resolver, never the host resolver or a
+    /// bypass rule. The fixed name and answers do not enter diagnostics.
+    pub(crate) async fn region_dns_ready(&self) -> bool {
+        let Some(resolver) = &self.resolver else {
+            return true;
+        };
+        matches!(tokio::time::timeout(std::time::Duration::from_secs(3),
+            resolver.resolve_remote("www.cloudflare.com")).await, Ok(Ok(addresses)) if !addresses.is_empty())
+    }
+
     /// Cloudflare's view of this network, over one address family.
     pub(crate) async fn trace(
         &self,

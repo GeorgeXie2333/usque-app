@@ -28,7 +28,8 @@ class DefaultExit extends ExitChoice {
 
 /// A WARP exit region: a country, or one temporary server.
 class RegionExit extends ExitChoice {
-  const RegionExit(this.region);
+  const RegionExit(this.region, {this.gateCount});
+  final int? gateCount;
   final ExitRegionSettings region;
 }
 

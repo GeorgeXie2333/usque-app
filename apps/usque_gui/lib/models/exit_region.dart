@@ -13,6 +13,7 @@ class ExitRegionSettings {
     this.node,
     this.custom,
     this.direct = false,
+    this.strict = false,
   });
 
   final bool enabled;
@@ -22,6 +23,7 @@ class ExitRegionSettings {
   final VpnGateSettings? node;
   final ChainExitSettings? custom;
   final bool direct;
+  final bool strict;
 
   bool get automatic => node == null && custom == null;
 
@@ -31,13 +33,16 @@ class ExitRegionSettings {
     node: node,
     custom: custom,
     direct: direct,
+    strict: strict,
   );
 
   factory ExitRegionSettings.fromMap(Map<Object?, Object?> map) {
     final country = map.containsKey('country') ? map['country'] : '';
     final node = map['node'];
     final custom = map['custom'];
-    if ((map.containsKey('enabled') && map['enabled'] is! bool) ||
+    if ((map.containsKey('strict') && map['strict'] is! bool) ||
+        map['strict'] == true && (node != null || custom != null) ||
+        (map.containsKey('enabled') && map['enabled'] is! bool) ||
         (map.containsKey('direct') && map['direct'] is! bool) ||
         country is! String ||
         (node == null && custom == null
@@ -71,6 +76,7 @@ class ExitRegionSettings {
       node: selection,
       custom: profile,
       direct: map['direct'] == true,
+      strict: map['strict'] == true,
     );
   }
 
@@ -91,6 +97,7 @@ class ExitRegionSettings {
       },
     if (custom != null) 'custom': custom!.toMap(),
     'direct': direct,
+    if (strict) 'strict': true,
   };
 
   @override
@@ -100,10 +107,12 @@ class ExitRegionSettings {
       country == other.country &&
       node == other.node &&
       custom == other.custom &&
-      direct == other.direct;
+      direct == other.direct &&
+      strict == other.strict;
 
   @override
-  int get hashCode => Object.hash(enabled, country, node, custom, direct);
+  int get hashCode =>
+      Object.hash(enabled, country, node, custom, direct, strict);
 }
 
 /// WARP exit region progress reported by the engine for one connection.
@@ -114,6 +123,9 @@ class ExitRegionSettings {
 class RegionStatus {
   const RegionStatus({
     this.searching = false,
+    this.stage = '',
+    this.dnsFailed = false,
+    this.systemDns = '',
     this.round = 0,
     this.retryAt,
     this.refreshing = false,
@@ -128,6 +140,9 @@ class RegionStatus {
 
   /// A round is choosing and verifying a helper.
   final bool searching;
+  final String stage;
+  final bool dnsFailed;
+  final String systemDns;
   final int round;
   final DateTime? retryAt;
   final bool refreshing;
@@ -194,7 +209,25 @@ class RegionStatus {
     final deadline = value['deadline_unix_ms'] ?? 0;
     final source = value['source'] ?? '';
     final sources = value['sources'] ?? const <Object?>[];
-    if (searching is! bool ||
+    final stage = value['stage'] ?? '';
+    final dnsFailed = value['dns_failed'] ?? false;
+    final systemDns = value['system_dns'] ?? '';
+    if (stage is! String ||
+        !const {
+          '',
+          'bootstrap',
+          'config',
+          'helper',
+          'quic',
+          'migration',
+          'verify',
+          'unconfirmed',
+          'verified',
+        }.contains(stage) ||
+        dnsFailed is! bool ||
+        systemDns is! String ||
+        !const {'', 'ok', 'failed'}.contains(systemDns) ||
+        searching is! bool ||
         round is! int ||
         round < 0 ||
         round > 4294967295 ||
@@ -233,6 +266,9 @@ class RegionStatus {
     }
     return RegionStatus(
       searching: searching,
+      stage: stage,
+      dnsFailed: dnsFailed,
+      systemDns: systemDns,
       round: round,
       retryAt: retry == 0
           ? null
@@ -252,6 +288,9 @@ class RegionStatus {
 
   Map<String, Object?> toMap() => {
     'searching': searching,
+    if (stage.isNotEmpty) 'stage': stage,
+    if (dnsFailed) 'dns_failed': true,
+    if (systemDns.isNotEmpty) 'system_dns': systemDns,
     if (round > 0) 'round': round,
     if (retryAt != null) 'retry_at_unix_ms': retryAt!.millisecondsSinceEpoch,
     if (refreshing) 'refreshing': true,
@@ -268,6 +307,9 @@ class RegionStatus {
   bool operator ==(Object other) =>
       other is RegionStatus &&
       searching == other.searching &&
+      stage == other.stage &&
+      dnsFailed == other.dnsFailed &&
+      systemDns == other.systemDns &&
       round == other.round &&
       retryAt == other.retryAt &&
       refreshing == other.refreshing &&
@@ -282,6 +324,9 @@ class RegionStatus {
   @override
   int get hashCode => Object.hash(
     searching,
+    stage,
+    dnsFailed,
+    systemDns,
     round,
     retryAt,
     refreshing,

@@ -80,6 +80,7 @@ internal class ServiceSnapshotState {
     var endpointSource: String? = null
     var regionHelperCountry: String? = null
     var regionJson: String? = null
+    var systemDns: String = ""
     var dataPlane: String? = null
     var l4Json: String? = null
     var vpnGateJson: String? = null
@@ -279,6 +280,7 @@ internal class ServiceSnapshotState {
         endpointSource = null
         regionHelperCountry = null
         regionJson = null
+        systemDns = ""
         dataPlane = null
         l4Json = null
         vpnGateJson = null
@@ -587,7 +589,9 @@ internal class ServiceSnapshotState {
                     source.optNullableString("remediation_key")?.takeIf(SAFE_TOKEN::matches)
                         ?: "retry",
                 sanitizedDetail =
-                    source.optNullableString("sanitized_detail")?.takeIf(::safeFailureDetail),
+                    source.optNullableString("sanitized_detail")?.takeIf {
+                        safeFailureDetail(it) || DiagnosticMetadata.setupOrStallDetail(code, stage, it) != null
+                    },
                 causeCode = source.optNullableString("cause_code")?.takeIf(DiagnosticsContract.failureCodes::contains),
                 causeStage =
                     source
@@ -603,6 +607,10 @@ internal class ServiceSnapshotState {
                 "exit_region_directory_unavailable",
                 "exit_region_missing_helper",
                 "exit_region_helper_unavailable",
+                "exit_region_config",
+                "exit_region_quic_silent",
+                "exit_region_handshake",
+                "exit_region_migration",
                 "exit_region_unverified",
                 "exit_region_warp_unavailable",
                 "exit_region_wrong_country",
@@ -675,7 +683,14 @@ internal class ServiceSnapshotState {
             adsRuleRevision = adsRuleRevision,
             endpointSource = endpointSource,
             regionHelperCountry = regionHelperCountry,
-            regionJson = regionJson,
+            regionJson =
+                regionJson?.let {
+                    if (systemDns.isEmpty() || phase != "connected") {
+                        it
+                    } else {
+                        JSONObject(it).put("system_dns", systemDns).toString()
+                    }
+                },
             dataPlane = dataPlane,
             l4Json = l4Json,
             vpnGateJson = vpnGateJson,
@@ -896,6 +911,7 @@ internal class ServiceSnapshotState {
             endpointSource,
             regionHelperCountry,
             regionJson,
+            systemDns,
             dataPlane,
             l4Json,
             vpnGateJson,

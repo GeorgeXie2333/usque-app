@@ -12,6 +12,8 @@ internal object RegionStatusFields {
     private const val MAX_JSON_BYTES = 2 * 1024
     private const val MAX_ATTEMPTS = 16
     private val SOURCES = listOf("ipv6", "proton", "vpngate", "openvpn", "wireguard", "socks5", "firefox")
+    private val stages =
+        setOf("", "bootstrap", "config", "helper", "quic", "migration", "verify", "unconfirmed", "verified")
     private val outcomes = setOf("refreshing", "updated", "failed", "cancelled")
     private val counters =
         setOf("round", "ipv6_candidates", "proton_candidates", "gate_candidates", "gate_age_seconds")
@@ -21,6 +23,10 @@ internal object RegionStatusFields {
             "exit_region_directory_unavailable",
             "exit_region_missing_helper",
             "exit_region_helper_unavailable",
+            "exit_region_config",
+            "exit_region_quic_silent",
+            "exit_region_handshake",
+            "exit_region_migration",
             "exit_region_unverified",
             "exit_region_warp_unavailable",
             "exit_region_wrong_country",
@@ -100,8 +106,17 @@ internal object RegionStatusFields {
             if (sources.any { it !in setOf("ipv6", "proton", "vpngate", "firefox") }) return null
             if (winner.isNotEmpty() && winner !in sources) return null
         }
+        val stage = source.opt("stage") ?: ""
+        if (stage !is String || stage !in stages) return null
+        val dnsFailed = source.opt("dns_failed") ?: false
+        if (dnsFailed !is Boolean) return null
+        val systemDns = source.opt("system_dns") ?: ""
+        if (systemDns !is String || systemDns !in setOf("", "ok", "failed")) return null
         val facts = recovery(source.keys().asSequence().associateWith { source.opt(it) })
         return linkedMapOf<String, Any>(
+            "stage" to stage,
+            "dns_failed" to dnsFailed,
+            "system_dns" to systemDns,
             "retry_at_unix_ms" to retry,
             "refreshing" to (facts.values.contains("refreshing")),
             "searching" to searching,

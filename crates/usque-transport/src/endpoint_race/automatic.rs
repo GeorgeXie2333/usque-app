@@ -460,6 +460,7 @@ mod tests {
                 transport: usque_core::TransportPolicy::Http3,
                 ip_policy: IpPolicy::PreferIpv4,
                 exit_region: Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+                    strict: false,
                     enabled: true,
                     country: "JP".into(),
                     node: None,

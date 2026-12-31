@@ -34,16 +34,41 @@ internal object ConnectIpRecoveryPolicy {
     fun canRecoverFailure(
         failure: ServiceSnapshotState.FailureFields?,
         errorCode: String?,
-    ): Boolean = failure != null && failure.retryable && failure.code == errorCode && failure.code in networkFailures
+    ): Boolean =
+        failure != null && failure.retryable && failure.code == errorCode && failure.code in networkFailures &&
+            !isBoundedBindFailure(failure)
+
+    private fun isBoundedBindFailure(failure: ServiceSnapshotState.FailureFields): Boolean =
+        failure.code == "SOCKET_AFFINITY_INVALID" &&
+            (failure.sanitizedDetail == "socket_bind_failed" || failure.sanitizedDetail == "socket_bind_exhausted")
 
     /** A failed protected socket is discarded; an established session may retry on a newer network. */
     fun canRecoverOnNetworkChange(
         failure: ServiceSnapshotState.FailureFields?,
         errorCode: String?,
         establishedSession: Boolean,
-    ): Boolean =
-        establishedSession && errorCode == "SOCKET_PROTECTION_FAILED" &&
-            failure?.code == errorCode && failure.stage == "socket_protection"
+    ): Boolean = establishedSession && requiresNewNetwork(failure, errorCode)
+
+    fun requiresNewNetwork(
+        failure: ServiceSnapshotState.FailureFields?,
+        errorCode: String?,
+    ): Boolean {
+        if (failure == null || failure.code != errorCode) return false
+        return when (errorCode) {
+            "SOCKET_PROTECTION_FAILED" -> {
+                failure.stage == "socket_protection"
+            }
+
+            "SOCKET_AFFINITY_INVALID" -> {
+                failure.stage == "socket_connect" && !failure.retryable &&
+                    failure.sanitizedDetail == "socket_bind_exhausted"
+            }
+
+            else -> {
+                false
+            }
+        }
+    }
 
     /** Only continue a previously admitted recovery; this cannot authorize an initial restart. */
     fun canRecoverStartup(
@@ -71,7 +96,9 @@ internal object ConnectIpRecoveryPolicy {
         errorCode: String?,
         gateStatus: JSONObject?,
     ): Boolean {
-        if (failure == null || !failure.retryable || failure.code != errorCode || !recoverableGate(gateStatus)) {
+        if (failure == null || !failure.retryable || failure.code != errorCode ||
+            isBoundedBindFailure(failure) || !recoverableGate(gateStatus)
+        ) {
             return false
         }
         val proton = protonRecovery(gateStatus)

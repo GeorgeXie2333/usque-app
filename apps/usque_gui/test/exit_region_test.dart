@@ -217,6 +217,34 @@ Future<void> _pickRow(WidgetTester tester, String key) async {
 }
 
 void main() {
+  test(
+    'strict Smart settings round trip without allowing a manual downgrade',
+    () {
+      const value = ExitRegionSettings(country: 'JP', strict: true);
+      expect(ExitRegionSettings.fromMap(value.toMap()), value);
+      expect(value.withEnabled(false).strict, isTrue);
+      expect(
+        const ExitRegionSettings(country: 'JP').toMap(),
+        isNot(contains('strict')),
+      );
+      expect(
+        () => ExitRegionSettings.fromMap({
+          'strict': true,
+          'node': <String, Object?>{},
+        }),
+        throwsFormatException,
+      );
+      expect(
+        RegionStatus.fromMap({
+          'searching': true,
+          'max_attempts': 1,
+          'stage': 'untrusted',
+        }),
+        isNull,
+      );
+    },
+  );
+
   testWidgets(
     'manual helper editor waits for an explicit first VPN Gate download',
     (tester) async {
@@ -1315,8 +1343,8 @@ void main() {
           final direct = app.strings.get('region_direct_warp');
           expect(tester.widget<Text>(_key('home-exit-detail')).data, direct);
 
-          // The session is up before its country is known, and names the one
-          // it was opened for.
+          // A requested country is not an observation. Keep the target in
+          // the detail until the session's own verification finishes.
           await show(
             tester,
             app,
@@ -1330,12 +1358,71 @@ void main() {
               ),
             ),
           );
-          expect(inLocation('Japan'), findsOneWidget);
-          expect(_badge(tester), 'WARP');
-          expect(find.text(direct), findsOneWidget);
+          expect(inLocation(app.strings.get('gr_verifying')), findsOneWidget);
+          expect(_badge(tester), isNull);
+          expect(find.text('WARP · Japan'), findsOneWidget);
+          await show(
+            tester,
+            app,
+            const EngineSnapshot(
+              phase: ConnectionPhase.connected,
+              region: RegionStatus(
+                targetCountry: 'JP',
+                source: 'vpngate',
+                stage: 'unconfirmed',
+                maxAttempts: 1,
+                attempts: 1,
+              ),
+            ),
+          );
+          expect(
+            inLocation(app.strings.get('exit_unconfirmed')),
+            findsOneWidget,
+          );
+          await show(
+            tester,
+            app,
+            const EngineSnapshot(
+              phase: ConnectionPhase.connected,
+              region: RegionStatus(
+                targetCountry: 'JP',
+                verifiedCountry: 'JP',
+                source: 'vpngate',
+                stage: 'verified',
+                dnsFailed: true,
+                maxAttempts: 1,
+                attempts: 1,
+              ),
+            ),
+          );
+          expect(
+            inLocation(app.strings.get('region_dns_failed')),
+            findsOneWidget,
+          );
 
-          // A GeoIP match alone cannot verify the requested exit, but the
-          // tag only says whose exit it is.
+          const systemFailure = RegionStatus(
+            targetCountry: 'JP',
+            verifiedCountry: 'JP',
+            source: 'vpngate',
+            stage: 'verified',
+            systemDns: 'failed',
+            maxAttempts: 1,
+            attempts: 1,
+          );
+          await show(
+            tester,
+            app,
+            const EngineSnapshot(
+              phase: ConnectionPhase.connected,
+              region: systemFailure,
+            ),
+          );
+          expect(
+            inLocation("Android · ${app.strings.get('region_dns_failed')}"),
+            findsOneWidget,
+          );
+
+          // A GeoIP match alone cannot verify the requested exit.
           await show(
             tester,
             app,
@@ -1344,8 +1431,8 @@ void main() {
               exit: ExitInfo(country: 'Japan', countryCode: 'JP'),
             ),
           );
-          expect(inLocation('Japan'), findsOneWidget);
-          expect(_badge(tester), 'WARP');
+          expect(inLocation(app.strings.get('gr_verifying')), findsOneWidget);
+          expect(_badge(tester), isNull);
 
           app.sharedNetwork = app.sharedNetwork.copyWith(clearExitRegion: true);
           await show(tester, app, const EngineSnapshot());
@@ -1770,6 +1857,46 @@ void main() {
       }),
     );
 
+    testWidgets('phone IME leaves exact code and first result usable', (
+      tester,
+    ) async {
+      final engine = _Engine()
+        ..countries = [
+          for (final code in 'JP US DE KR TH VN GB FR CA AU RU'.split(' '))
+            VpnGateCountry(
+              code: code,
+              count: 10,
+              verifiedCount: code == 'US' ? 1 : 8,
+            ),
+        ];
+      final app = await home(
+        tester,
+        engine,
+        size: const Size(412, 923),
+        region: _auto,
+      );
+      await show(tester, app, const EngineSnapshot());
+      await _tap(tester, 'home-exit-location');
+      final field = _key('exit-picker-search');
+      await tester.ensureVisible(field);
+      await tester.showKeyboard(field);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 335);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      tester.testTextInput.enterText('US');
+      await tester.pumpAndSettle();
+      expect(field.hitTestable(), findsOneWidget);
+      expect(_key('exit-region-US').hitTestable(), findsOneWidget);
+      expect(
+        tester.getTopLeft(_key('exit-region-US')).dy,
+        lessThan(tester.getTopLeft(_key('exit-region-AU')).dy),
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(_key('region-confirm'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets(
       'searching hides recent countries without closing the keyboard',
       (tester) async {
@@ -2143,7 +2270,7 @@ void main() {
             ),
             now: DateTime.utc(2030),
           ),
-          'Server 1 of 5 · 1:05 left',
+          '1:05 left',
         );
       },
     );

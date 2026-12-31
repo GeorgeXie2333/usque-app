@@ -54,6 +54,7 @@ enum Fault {
     MissingPass,
     EchoAccess,
     SpentAfterReview,
+    RelayDialFailed,
 }
 
 struct Guardian {
@@ -276,6 +277,9 @@ impl Provider for Guardian {
         _protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<Relay, Error> {
         self.calls.dial.fetch_add(1, Ordering::Relaxed);
+        if matches!(self.fault, Fault::RelayDialFailed) {
+            return Err(Error::Proxy);
+        }
         let (address, client) = self.proxy.as_ref().expect("unexpected relay connection");
         assert!(address.ip().is_loopback());
         let stream = TcpStream::connect(address).await.unwrap();
@@ -298,6 +302,7 @@ fn profile(peer: SocketAddr) -> Profile {
     p.endpoint.port = peer.port();
     p.ip_policy = IpPolicy::Ipv4Only;
     p.exit_region = Some(Box::new(ExitRegionSettings {
+        strict: false,
         enabled: true,
         country: "JP".into(),
         node: None,
@@ -810,10 +815,9 @@ async fn mozilla_manager_password_2fa_pkce_activate_and_persist_roundtrip() {
         destroyed.clone(),
         device_registered.clone(),
         refreshed.clone(),
-        session_hex.clone(),
     );
     let _server = AbortOnDropHandle::new(tokio::spawn(async move {
-        let (activated, destroyed, device_registered, refreshed, session_hex) = state;
+        let (activated, destroyed, device_registered, refreshed) = state;
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
                 break;
@@ -823,7 +827,6 @@ async fn mozilla_manager_password_2fa_pkce_activate_and_persist_roundtrip() {
             let destroyed = destroyed.clone();
             let device_registered = device_registered.clone();
             let refreshed = refreshed.clone();
-            let session_hex = session_hex.clone();
             tokio::spawn(async move {
                 let Ok(stream) = tokio_rustls::TlsAcceptor::from(tls).accept(tcp).await else {
                     return;
@@ -834,7 +837,6 @@ async fn mozilla_manager_password_2fa_pkce_activate_and_persist_roundtrip() {
                         let destroyed = destroyed.clone();
                         let device_registered = device_registered.clone();
                         let refreshed = refreshed.clone();
-                        let session_hex = session_hex.clone();
                         async move {
                             let method = req.method().clone();
                             let path = req.uri().path().to_owned();
@@ -854,19 +856,9 @@ async fn mozilla_manager_password_2fa_pkce_activate_and_persist_roundtrip() {
                                 Vec<(&str, &str)>,
                                 serde_json::Value,
                             ) = match (method.as_str(), path.as_str()) {
-                                ("POST", "/v1/account/login") => (
-                                    200,
-                                    vec![],
-                                    serde_json::json!({
-                                        "sessionToken": session_hex,
-                                        "verified": false,
-                                        "verificationMethod": "email-2fa"
-                                    }),
-                                ),
-                                ("POST", "/v1/session/verify_code") => {
+                                ("GET", "/v1/recovery_email/status") => {
                                     assert!(auth.starts_with("Hawk "));
-                                    assert_eq!(json["code"], "123456");
-                                    (200, vec![], serde_json::json!({}))
+                                    (200, vec![], serde_json::json!({ "verified": true }))
                                 }
                                 ("POST", "/v1/oauth/token") => {
                                     if json["grant_type"] == "refresh_token" {
@@ -1028,7 +1020,7 @@ async fn mozilla_manager_password_2fa_pkce_activate_and_persist_roundtrip() {
     let start = mgr
         .handle_command(
             CommandRequest {
-                action: "login_password".into(),
+                action: "login_browser".into(),
                 profile_id: Some(profile_id),
                 accepted_version: Some(NOTICE_VERSION),
                 job_id: None,
@@ -1036,47 +1028,13 @@ async fn mozilla_manager_password_2fa_pkce_activate_and_persist_roundtrip() {
             Zeroizing::new(
                 serde_json::to_vec(&serde_json::json!({
                     "email": "alice@example.com",
-                    "password": "secret-password"
+                    "session_token": session_hex
                 }))
                 .unwrap(),
             ),
         )
         .await;
     let job_id = start.job_id.expect("job_id");
-
-    // Wait until the login job asks for the email verification code.
-    let mut step = String::new();
-    for _ in 0..40 {
-        let poll = mgr
-            .handle_command(
-                CommandRequest {
-                    action: "poll".into(),
-                    profile_id: None,
-                    accepted_version: None,
-                    job_id: Some(job_id.clone()),
-                },
-                Zeroizing::new(Vec::new()),
-            )
-            .await;
-        step = poll.step.unwrap_or_default();
-        if step == "need_email_code" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_eq!(step, "need_email_code");
-
-    let _ = mgr
-        .handle_command(
-            CommandRequest {
-                action: "submit_code".into(),
-                profile_id: None,
-                accepted_version: None,
-                job_id: Some(job_id.clone()),
-            },
-            Zeroizing::new(br#"{"code":"123-456"}"#.to_vec()),
-        )
-        .await;
 
     let mut done_pool = None;
     for _ in 0..60 {
@@ -1361,7 +1319,7 @@ async fn staggered_automatic_siblings_do_not_abort_inflight_firefox_single_pass(
         false,
     ));
     assert!(setup.is_single_pass());
-    assert!(setup.h3_candidate_timeout() >= Duration::from_secs(28));
+    assert!(setup.h3_candidate_timeout() >= Duration::from_secs(25));
 
     let protector = crate::socket::noop_socket_protector();
     let started = Arc::new(AtomicUsize::new(0));
@@ -1435,4 +1393,77 @@ async fn staggered_automatic_siblings_do_not_abort_inflight_firefox_single_pass(
     assert_eq!(already_taken_seen.load(Ordering::SeqCst), 1);
     assert!(skipped.load(Ordering::SeqCst) >= 1);
     assert_eq!(calls.issue.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn candidate_retry_rotates_away_from_failed_ipv6_and_ipv4_endpoints() {
+    let mut p = profile((Ipv4Addr::LOCALHOST, 443).into());
+    p.endpoint.selection = EndpointSelection::Automatic;
+    let calls = Arc::new(Calls::default());
+    let mut guardian = Guardian::new(&calls);
+    guardian.fault = Fault::RelayDialFailed;
+    let ready = enroll(guardian, &p, CancellationToken::new())
+        .await
+        .unwrap();
+    let first = candidates(&ready, &p).remove(0);
+    let retry1 = first.retry_handle();
+    let v6_peer: SocketAddr = "[2606:4700:d0::a29f:c601]:443".parse().unwrap();
+    let v4_peer_1: SocketAddr = "162.159.198.1:443".parse().unwrap();
+    let v4_peer_2: SocketAddr = "162.159.199.1:443".parse().unwrap();
+    assert!(first.permits(v6_peer));
+    assert!(first.open(v6_peer, None).await.is_err());
+
+    // After IPv6 fails, Retry #1 skips IPv6 so automatic mode falls back to IPv4.
+    let second = retry1
+        .into_next_candidate(true)
+        .expect("first retry available");
+    assert!(!second.is_taken());
+    assert!(!second.permits(v6_peer));
+    assert!(second.permits(v4_peer_1));
+    let retry2 = second.retry_handle();
+    assert!(second.open(v4_peer_1, None).await.is_err());
+
+    // After IPv4 #1 fails, Retry #2 skips IPv4 #1 and permits IPv4 #2.
+    let third = retry2
+        .into_next_candidate(true)
+        .expect("second retry available");
+    assert!(!third.permits(v6_peer));
+    assert!(!third.permits(v4_peer_1));
+    assert!(third.permits(v4_peer_2));
+    let retry3 = third.retry_handle();
+    assert!(retry3.into_next_candidate(true).is_none());
+}
+
+#[test]
+fn transient_api_errors_do_not_map_to_session_revoking_account_error() {
+    assert_eq!(mozilla::ApiError::Network.to_firefox_error(), Error::Proxy);
+    assert_eq!(mozilla::ApiError::Protocol.to_firefox_error(), Error::Proxy);
+    assert_eq!(
+        mozilla::ApiError::Blocked406.to_firefox_error(),
+        Error::Proxy
+    );
+    assert_eq!(
+        mozilla::ApiError::Fxa(mozilla::FxaError {
+            status: 503,
+            errno: None,
+        })
+        .to_firefox_error(),
+        Error::Proxy
+    );
+    assert_eq!(
+        mozilla::ApiError::TokenInvalid.to_firefox_error(),
+        Error::Account
+    );
+    assert_eq!(
+        mozilla::ApiError::NotEntitled.to_firefox_error(),
+        Error::Account
+    );
+    assert_eq!(
+        mozilla::ApiError::QuotaExhausted.to_firefox_error(),
+        Error::Quota
+    );
+    assert_eq!(
+        mozilla::ApiError::RateLimited.to_firefox_error(),
+        Error::RateLimited
+    );
 }

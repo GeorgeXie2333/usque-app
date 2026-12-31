@@ -9,13 +9,13 @@ const PRESET: &str = "ipv6";
 
 enum Source {
     Preset(EndpointPresetRegion),
-    Firefox(std::vec::IntoIter<firefox::Candidate>),
+    Firefox(std::collections::VecDeque<firefox::Candidate>),
     #[cfg(feature = "wireguard")]
     Proton(
         crate::proton_vpn::regions::Accounts,
         std::vec::IntoIter<crate::proton_vpn::regions::Candidate>,
     ),
-    Gate(Option<std::vec::IntoIter<ServerSummary>>),
+    Gate(Option<std::vec::IntoIter<RegionCandidate>>),
 }
 
 impl Source {
@@ -86,7 +86,7 @@ pub(super) async fn connect(
                 _ => {}
             }
         }
-        match pool.regional_snapshot(&country, &excluded) {
+        match pool.regional_plan(&country, &excluded) {
             Ok(Some((nodes, seconds))) => {
                 age = Some(seconds);
                 sources.push(Source::Gate((!nodes.is_empty()).then(|| nodes.into_iter())))
@@ -99,14 +99,16 @@ pub(super) async fn connect(
     let (mut sources, unavailable, age) =
         load.await.map_err(|_| RegionError::DirectoryUnavailable)?;
     if let Some(pool) = &intent.firefox {
-        let nodes = firefox::Session::candidates(
-            pool,
-            profile,
-            &settings.country,
-            &intent.check.excluded(),
-        );
+        let excluded_now = intent.check.excluded();
+        let mut nodes =
+            firefox::Session::candidates(pool, profile, &settings.country, &excluded_now);
+        // Cooling is a preference. A single-node country must still be tried
+        // on explicit retry unless it was excluded for exiting in another country.
+        if nodes.is_empty() && excluded_now.len() > wrong.len() {
+            nodes = firefox::Session::candidates(pool, profile, &settings.country, &wrong);
+        }
         if !nodes.is_empty() {
-            sources.push(Source::Firefox(nodes.into_iter()));
+            sources.push(Source::Firefox(nodes.into()));
         }
     }
     if let Some(region) = settings.smart_preset()
@@ -131,6 +133,9 @@ pub(super) async fn connect(
         }
     });
     telemetry.region_sources(sources.iter().map(Source::kind).collect());
+    if let [Source::Gate(Some(nodes))] = sources.as_slice() {
+        telemetry.region_gate_count(wrong.len() + nodes.len());
+    }
     if sources.is_empty() {
         return Err(if !wrong.is_empty() {
             RegionError::WrongCountry
@@ -162,9 +167,18 @@ pub(super) async fn connect(
     if protector.network_generation() != generation {
         return Err(TransportError::UnderlyingNetworkChanged);
     }
-    // One sequential VPN Gate lane per round. The other sources never
-    // borrow this private connection, even if they use the same account.
-    let gate = tokio::sync::Mutex::new(GateUnderlay::default());
+    // Give each other source its first slot before adding a second Gate
+    // worker. Recovery refreshes can replace the candidate list in place,
+    // so they keep a single owner and never race an obsolete snapshot.
+    let mut gate = GateRound::default();
+    if !intent.check.recovering()
+        && round.remaining > sources.len()
+        && let Some(Source::Gate(Some(nodes))) =
+            sources.iter_mut().find(|s| matches!(s, Source::Gate(_)))
+        && let Some(second) = gate.queue.split(nodes)
+    {
+        sources.push(Source::Gate(Some(second)));
+    }
     let expires = round.expires;
     let result = race::run(
         sources,
@@ -181,14 +195,42 @@ pub(super) async fn connect(
                 deadline,
                 source: source.kind(),
             };
-            Box::pin(dial(source, attempt, intent, &wrong, &gate))
+            let gate = &gate;
+            let wrong = &wrong;
+            Box::pin(async move {
+                let (next, result) = dial(source, &attempt, intent, wrong, gate).await;
+                if settings.strict
+                    && let Ok(mut accepted) = result
+                {
+                    if let Err(reason) = Box::pin(super::strict::verify(
+                        &attempt,
+                        &mut accepted.connection,
+                        &settings.country,
+                    ))
+                    .await
+                    {
+                        if !attempt.cancel.is_cancelled()
+                            && let Some(key) = &accepted.helper
+                        {
+                            if accepted.source == "vpngate" {
+                                intent.store.observe_region_node(key, false);
+                            }
+                            intent.check.failed_candidate(key.clone());
+                        }
+                        accepted.shutdown().await;
+                        return (next, Err(reason.into()));
+                    }
+                    return (next, Ok(accepted));
+                }
+                (next, result)
+            })
         },
         interrupt,
     )
     .await;
     // A sibling win, exhaustion or cancellation can leave an unused retry.
     // Join its private WARP session before returning any application path.
-    gate.into_inner().close().await;
+    gate.underlay.into_inner().close().await;
     let winner = result?;
     if telemetry.startup_is_cancelled()
         || generation != protector.network_generation()
@@ -202,6 +244,42 @@ pub(super) async fn connect(
         return Err(RegionError::Timeout.into());
     }
     Ok(winner)
+}
+
+/// The top two candidates are reserved before either starts. A faster
+/// worker can take every remaining slot without waiting for the slower one.
+struct GateQueue<T>(std::sync::Mutex<std::vec::IntoIter<T>>);
+
+impl<T> Default for GateQueue<T> {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(Vec::new().into_iter()))
+    }
+}
+
+impl<T> GateQueue<T> {
+    fn split(&mut self, primary: &mut std::vec::IntoIter<T>) -> Option<std::vec::IntoIter<T>> {
+        if primary.len() < 2 {
+            return None;
+        }
+        let first = primary.next()?;
+        let second = primary.next()?;
+        self.0 = std::sync::Mutex::new(std::mem::replace(primary, vec![first].into_iter()));
+        Some(vec![second].into_iter())
+    }
+
+    fn next(&self) -> Option<std::vec::IntoIter<T>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next()
+            .map(|node| vec![node].into_iter())
+    }
+}
+
+#[derive(Default)]
+struct GateRound {
+    queue: GateQueue<RegionCandidate>,
+    underlay: tokio::sync::Mutex<GateUnderlay>,
 }
 
 #[derive(Default)]
@@ -242,14 +320,24 @@ impl GateUnderlay {
         self.runtime = Some(runtime);
         Ok(network)
     }
+}
 
-    async fn try_node(
-        &mut self,
-        attempt: &Attempt<'_>,
-        selection: &mut Selection<'_>,
-    ) -> Admission {
+impl GateRound {
+    async fn try_node(&self, attempt: &Attempt<'_>, selection: &mut Selection<'_>) -> Admission {
+        attempt.telemetry.region_stage("bootstrap");
         let private = attempt.private_profile();
-        let network = self.network(attempt, &private).await?;
+        // Serialize only creation of the private WARP transport. Each
+        // configuration, OpenVPN driver, H3 handshake and migration is
+        // independent and has its own cancellation and silence budget.
+        let network = self
+            .underlay
+            .lock()
+            .await
+            .network(attempt, &private)
+            .await?;
+        if attempt.cancel.is_cancelled() {
+            return Err(TransportError::TunnelClosed);
+        }
         let tunnel = attempt
             .dial_via_helper(selection, &private, network)
             .await?;
@@ -259,10 +347,10 @@ impl GateUnderlay {
 
 async fn dial(
     source: Source,
-    attempt: Attempt<'_>,
+    attempt: &Attempt<'_>,
     intent: &RegionSelection,
     wrong: &std::collections::HashSet<String>,
-    gate: &tokio::sync::Mutex<GateUnderlay>,
+    gate: &GateRound,
 ) -> (Option<Source>, Admission) {
     let RegionSelection {
         settings,
@@ -289,11 +377,12 @@ async fn dial(
     };
     match source {
         Source::Firefox(mut nodes) => {
-            let Some(candidate) = nodes.next() else {
+            let Some(candidate) = nodes.pop_front() else {
                 return (None, Err(RegionError::NoNodes.into()));
             };
             let key = candidate.key.clone();
             let revoked = candidate.revoked();
+            let retry_handle = candidate.retry_handle();
             let dial = attempt.dial_target(Helper::Firefox(candidate));
             tokio::pin!(dial);
             let result = tokio::select! {
@@ -307,8 +396,20 @@ async fn dial(
                 }
                 result = &mut dial => result.map(|connection| attempt.admit(connection)),
             };
+            let retryable = !attempt.cancel.is_cancelled()
+                && !revoked.is_cancelled()
+                && attempt.protector.network_generation() == attempt.generation
+                && result.as_ref().is_err_and(|error| !race::terminal(error));
+            let automatic_endpoints =
+                attempt.profile.endpoint.selection == usque_core::EndpointSelection::Automatic;
+            if retryable
+                && let Some(retry_candidate) = retry_handle.into_next_candidate(automatic_endpoints)
+            {
+                nodes.push_front(retry_candidate);
+                return (Some(Source::Firefox(nodes)), result);
+            }
             let next =
-                (nodes.len() > 0 && !revoked.is_cancelled()).then_some(Source::Firefox(nodes));
+                (!nodes.is_empty() && !revoked.is_cancelled()).then_some(Source::Firefox(nodes));
             (next, opened_by(result, Some(key)))
         }
         Source::Preset(region) => {
@@ -317,19 +418,22 @@ async fn dial(
         }
         Source::Gate(nodes) => {
             selection.candidates = nodes;
-            let mut underlay = gate.lock().await;
-            let result = Box::pin(underlay.try_node(&attempt, &mut selection)).await;
+            let result = Box::pin(gate.try_node(attempt, &mut selection)).await;
             let mut nodes = selection.candidates.unwrap_or_default();
-            let node = nodes.next().map(|node| node.id);
-            let next = (nodes.len() > 0).then_some(Source::Gate(Some(nodes)));
-            // The helper itself has already stopped. Only a nonterminal
-            // failure with another node can retain the bootstrap transport.
-            let retry = next.is_some()
+            let node = nodes.next().map(|node| node.summary().id.clone());
+            if let Some(id) = &node
                 && !attempt.cancel.is_cancelled()
-                && result.as_ref().is_err_and(|error| !race::terminal(error));
-            if !retry {
-                underlay.close().await;
+                && attempt.protector.network_generation() == attempt.generation
+                && result.as_ref().is_err_and(|err| !race::terminal(err))
+            {
+                store.observe_region_node(id, false);
             }
+            // Keep a replacement even on a successful migration: strict
+            // verification can still reject it. Only the round closes A.
+            let next = (nodes.len() > 0)
+                .then_some(nodes)
+                .or_else(|| gate.queue.next())
+                .map(|remaining| Source::Gate(Some(remaining)));
             (next, opened_by(result, node))
         }
         #[cfg(feature = "wireguard")]
@@ -407,4 +511,79 @@ async fn resolve(
         })));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    #[test]
+    fn single_gate_node_is_never_duplicated() {
+        for count in [0, 1] {
+            let mut queue = GateQueue::default();
+            let mut nodes = (0..count).collect::<Vec<_>>().into_iter();
+            assert!(queue.split(&mut nodes).is_none());
+            assert_eq!(nodes.len(), count);
+            assert!(queue.next().is_none());
+        }
+    }
+
+    struct Ready(usize);
+    #[async_trait::async_trait]
+    impl RaceConnection for Ready {
+        async fn shutdown(self) {}
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn faster_gate_worker_takes_the_next_ranked_node_and_joins_the_loser() {
+        let mut queue = GateQueue::default();
+        let mut first = (1..=5).collect::<Vec<_>>().into_iter();
+        let second = queue.split(&mut first).unwrap();
+        let started = std::sync::Mutex::new(Vec::new());
+        let active = AtomicUsize::new(0);
+        let start = Instant::now();
+        let winner = race::run(
+            vec![first, second],
+            Round::new(true, 0),
+            |mut lane, cancel, _| {
+                let node = lane.next().unwrap();
+                assert_eq!(lane.len(), 0);
+                let active = &active;
+                let queue = &queue;
+                started.lock().unwrap().push(node);
+                Box::pin(async move {
+                    assert!(active.fetch_add(1, SeqCst) < 2);
+                    let result = match node {
+                        1 => {
+                            cancel.cancelled().await;
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            Err(TransportError::TunnelClosed)
+                        }
+                        2 => {
+                            tokio::time::sleep(Duration::from_millis(2500)).await;
+                            Err(RegionError::QuicSilent.into())
+                        }
+                        3 => {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            Ok(Ready(node))
+                        }
+                        _ => panic!("started an unnecessary candidate"),
+                    };
+                    active.fetch_sub(1, SeqCst);
+                    (queue.next(), result)
+                })
+            },
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(winner.0, 3);
+        assert_eq!(start.elapsed(), Duration::from_millis(2800));
+        assert_eq!(active.load(SeqCst), 0);
+        assert_eq!(*started.lock().unwrap(), [1, 2, 3]);
+    }
 }

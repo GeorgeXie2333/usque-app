@@ -100,13 +100,15 @@ class ExitLocationView {
     final target = mode == ExitMode.smart ? profile.exitRegion!.country : null;
 
     if (snapshot.isConnected) {
-      if (profile.groupRouting?.enabled == true &&
-          target != null &&
-          region?.countryFor(profile.exitRegion) == null) {
+      if (target != null && region?.countryFor(profile.exitRegion) == null) {
         return ExitLocationView(
           interactive: interactive,
           connected: true,
-          label: s.get('gr_verifying'),
+          label: s.get(
+            region?.stage == 'unconfirmed'
+                ? 'exit_unconfirmed'
+                : 'gr_verifying',
+          ),
           detail: 'WARP · ${s.countryName(target)}',
           muted: true,
           mode: mode,
@@ -114,16 +116,7 @@ class ExitLocationView {
       }
       final measured = measuredCountry(s, snapshot.exit);
       final regional = mode == ExitMode.smart || mode == ExitMode.manual;
-      // The session starts before Cloudflare has named its country. Until then
-      // the row names the one this session was opened for.
-      final reported =
-          (regional ? region?.countryFor(profile.exitRegion) : null) ??
-          (target != null &&
-                  region != null &&
-                  !region.searching &&
-                  region.targetCountry == target
-              ? target
-              : null);
+      final reported = regional ? region?.countryFor(profile.exitRegion) : null;
       final code = reported ?? _code(snapshot.exit.countryCode);
       final label = reported != null
           ? s.countryName(reported)
@@ -140,7 +133,13 @@ class ExitLocationView {
             : reported != null || measured != null
             ? 'WARP'
             : null,
-        detail: regional ? s.get('region_direct_warp') : null,
+        detail: !regional
+            ? null
+            : region?.dnsFailed == true
+            ? s.get('region_dns_failed')
+            : region?.systemDns == 'failed'
+            ? "Android · ${s.get('region_dns_failed')}"
+            : s.get('region_direct_warp'),
       );
     }
 
@@ -314,8 +313,21 @@ class ExitLocationView {
     if (region.searching && region.refreshing) {
       return s.get('region_recovery_refresh');
     }
+    final phase = switch (region.stage) {
+      'bootstrap' => 'WARP',
+      'config' => s.chain('checking'),
+      'helper' =>
+        region.sources.contains('vpngate') ? 'OpenVPN' : s.get('region_helper'),
+      'quic' => 'QUIC',
+      'migration' => s.get('region_migration'),
+      'verify' => s.get('gr_verifying'),
+      _ => '',
+    };
     final parts = <String>[
-      if (region.maxAttempts > 0)
+      if (phase.isNotEmpty) phase,
+      // Before the catalogue is loaded the five-slot budget says nothing
+      // about the number of servers actually available in this country.
+      if (region.maxAttempts > 0 && region.attempts > 0)
         s
             .get('region_attempt')
             .replaceAll(

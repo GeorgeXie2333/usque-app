@@ -167,6 +167,34 @@ supply age; absent timestamps do not produce synthetic ages. Native timeline
 mirroring runs at 1 Hz and shutdown; the full timeline is not added to ordinary
 events.
 
+For Android connection failures, correlate `network_generation` with
+`failure_stage`, `address_family` and `recovery_decision` in the engine log.
+The stage and family are omitted when unavailable. Candidate events in
+`connection-timeline.json` can still identify a path before a winner exists.
+Each `SOCKET_BIND_RETRY` records `RETRY_SOCKET` before creating a fresh
+socket, even if the new attempt succeeds. `RETRY_TRANSPORT` marks native
+reconnection. `RESTART_SESSION` requests a session restart after cleanup.
+`WAIT_FOR_NETWORK_CHANGE` requires a newer usable network, and `STOP` ends
+recovery. A stop request alone cannot distinguish these outcomes.
+
+The log's `failure_reason` and the timeline failure's `sanitized_detail`
+accept only fixed reasons matching the code and stage. For
+`PACKET_RECEIVE_STALLED`, the reasons distinguish `h2_ping_timeout`,
+`h3_ack_stalled` and `driver_shutdown_timeout`. A stall does not establish
+that a particular IP packet was rejected.
+
+Socket setup separates local creation, local bind, configuration, descriptor
+duplication and close, JNI, VPN protection and physical network binding.
+Proxy-only sockets skip VPN protection but still require network binding.
+On Android, a typed temporary network bind error (ENETDOWN, ENETUNREACH,
+EHOSTUNREACH or EADDRNOTAVAIL) permits at most two fresh sockets per
+preparation, after 100 and 250 ms. Each must pass the same generation and
+authorization checks. `socket_bind_exhausted` ends retries on that network
+for the attempt. An eligible recovering session can wait for a new network.
+ENONET invalidates the network selection. Denials, unknown errors, failed
+protection and failed cleanup never authorize a same-network retry.
+No exception text, descriptor, network handle or endpoint is recorded.
+
 On Android, `connection-timeline.json` reports `tun_effective_mtu` and
 `tun_read_buffer_size` in bytes for the attached interface. CONNECT-IP adds
 `malformed_packet_drop_count` for that attachment. A zero count means the

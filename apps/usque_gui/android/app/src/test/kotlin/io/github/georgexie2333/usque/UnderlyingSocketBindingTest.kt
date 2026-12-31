@@ -1,8 +1,7 @@
 package io.github.georgexie2333.usque
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.IOException
 
@@ -49,7 +48,7 @@ class UnderlyingSocketBindingTest {
                     calls += "close"
                     closeAction()
                 },
-                isNetworkGoneException = { hasNetworkBindingErrno(it, 64) { cause -> (cause as? NativeErrno)?.errno } },
+                classifyBind = ::bindingError,
             )
 
         fun bind(protected: Boolean = true): Int = binding.bind(42, 7L, protected)
@@ -79,7 +78,7 @@ class UnderlyingSocketBindingTest {
         fixture.generation = 7L
         fixture.network = null
         assertEquals(UnderlyingSocketBindingResult.STALE, fixture.bind())
-        assertTrue(fixture.calls.isEmpty())
+        assertEquals(emptyList<String>(), fixture.calls)
     }
 
     @Test
@@ -87,12 +86,12 @@ class UnderlyingSocketBindingTest {
         val fixture = Fixture()
         fixture.protectAction = { fixture.generation++ }
         fixture.protectResult = false
-        assertEquals(UnderlyingSocketBindingResult.REJECTED, fixture.bind())
+        assertEquals(UnderlyingSocketBindingResult.PROTECTION_FAILED, fixture.bind())
         assertEquals(listOf("protect"), fixture.calls)
 
         val exception = Fixture()
         exception.protectAction = { throw IOException(NativeErrno(64)) }
-        assertEquals(UnderlyingSocketBindingResult.REJECTED, exception.bind())
+        assertEquals(UnderlyingSocketBindingResult.PROTECTION_FAILED, exception.bind())
         assertEquals(listOf("protect"), exception.calls)
     }
 
@@ -162,7 +161,7 @@ class UnderlyingSocketBindingTest {
         for (error in errors) {
             val fixture = Fixture()
             fixture.bindAction = { throw error }
-            assertEquals(UnderlyingSocketBindingResult.REJECTED, fixture.bind())
+            assertEquals(UnderlyingSocketBindingResult.BIND_FAILED, fixture.bind())
             assertEquals("close", fixture.calls.last())
         }
     }
@@ -182,12 +181,12 @@ class UnderlyingSocketBindingTest {
     fun duplicationAndCleanupFailuresRemainRejected() {
         val duplicating = Fixture()
         duplicating.duplicateAction = { throw IOException(NativeErrno(64)) }
-        assertEquals(UnderlyingSocketBindingResult.REJECTED, duplicating.bind())
+        assertEquals(UnderlyingSocketBindingResult.DUPLICATE_FAILED, duplicating.bind())
         assertEquals(listOf("protect", "duplicate"), duplicating.calls)
 
         val closing = Fixture()
         closing.closeAction = { throw IOException() }
-        assertEquals(UnderlyingSocketBindingResult.REJECTED, closing.bind())
+        assertEquals(UnderlyingSocketBindingResult.CLOSE_FAILED, closing.bind())
         assertEquals(listOf("protect", "duplicate", "bind", "close"), closing.calls)
     }
 
@@ -206,14 +205,63 @@ class UnderlyingSocketBindingTest {
 
     @Test
     fun errnoClassificationUsesTypedCausesAndTerminatesForCauseCycles() {
-        val errnoOf: (Throwable) -> Int? = { (it as? NativeErrno)?.errno }
-        assertTrue(hasNetworkBindingErrno(IOException(NativeErrno(64)), 64, errnoOf))
-        assertFalse(hasNetworkBindingErrno(IOException(NativeErrno(13)), 64, errnoOf))
-        assertFalse(hasNetworkBindingErrno(IOException(NativeErrno(13, NativeErrno(64))), 64, errnoOf))
-        assertFalse(hasNetworkBindingErrno(IOException("ENONET"), 64, errnoOf))
+        assertEquals(UnderlyingSocketBindingResult.STALE, bindingError(IOException(NativeErrno(64))))
+        assertEquals(UnderlyingSocketBindingResult.BIND_FAILED, bindingError(IOException(NativeErrno(13))))
+        assertEquals(
+            UnderlyingSocketBindingResult.BIND_FAILED,
+            bindingError(IOException(NativeErrno(13, NativeErrno(64)))),
+        )
+        assertNull(bindingError(IOException("ENONET")))
         val first = IOException()
         val second = IOException(first)
         first.initCause(second)
-        assertFalse(hasNetworkBindingErrno(first, 64, errnoOf))
+        assertNull(bindingError(first))
+    }
+
+    @Test
+    fun transientBindingOnlyFollowsAnIoErrorWithAnAllowlistedErrno() {
+        for (protected in listOf(false, true)) {
+            for (errno in listOf(99, 100, 101, 113)) {
+                val fixture = Fixture()
+                fixture.bindAction = { throw IOException(IOException(NativeErrno(errno))) }
+                assertEquals(UnderlyingSocketBindingResult.TRANSIENT_BIND, fixture.bind(protected))
+                val prefix = if (protected) listOf("protect") else emptyList()
+                assertEquals(prefix + listOf("duplicate", "bind", "close"), fixture.calls)
+            }
+        }
+        val denied = Fixture()
+        denied.bindAction = {
+            denied.generation++
+            throw SecurityException("ENETDOWN", NativeErrno(100))
+        }
+        assertEquals(UnderlyingSocketBindingResult.BIND_FAILED, denied.bind())
+        assertEquals(
+            UnderlyingSocketBindingResult.BIND_FAILED,
+            bindingError(IOException(NativeErrno(13, NativeErrno(101)))),
+        )
+        assertNull(bindingError(IOException("ENETUNREACH")))
+    }
+
+    @Test
+    fun transientBindCannotOverrideGenerationOrCleanup() {
+        val changed = Fixture()
+        changed.bindAction = { throw IOException(NativeErrno(100)) }
+        changed.closeAction = { changed.generation++ }
+        assertEquals(UnderlyingSocketBindingResult.STALE, changed.bind())
+
+        val closing = Fixture()
+        closing.bindAction = { throw IOException(NativeErrno(101)) }
+        closing.closeAction = { throw IOException(NativeErrno(101)) }
+        assertEquals(UnderlyingSocketBindingResult.CLOSE_FAILED, closing.bind(false))
+
+        val protected = Fixture()
+        protected.protectAction = { throw IOException(NativeErrno(101)) }
+        assertEquals(UnderlyingSocketBindingResult.PROTECTION_FAILED, protected.bind())
+        assertEquals(listOf("protect"), protected.calls)
+    }
+
+    companion object {
+        private fun bindingError(error: Exception): Int? =
+            classifyNetworkBinding(error, setOf(99, 100, 101, 113)) { (it as? NativeErrno)?.errno }
     }
 }

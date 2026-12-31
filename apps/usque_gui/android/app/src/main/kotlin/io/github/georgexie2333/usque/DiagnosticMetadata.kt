@@ -2,6 +2,41 @@ package io.github.georgexie2333.usque
 
 /** Public metadata accepts fixed tokens and unsigned integers, never arbitrary text. */
 internal object DiagnosticMetadata {
+    /** Only a fixed reason consistent with its native code and stage may cross a logging boundary. */
+    fun setupOrStallDetail(
+        code: String?,
+        stage: String?,
+        detail: String?,
+    ): String? {
+        val valid =
+            when (detail) {
+                "socket_create_failed", "socket_local_bind_failed", "socket_configure_failed" -> {
+                    code == "INTERNAL" && stage == "socket_creation"
+                }
+
+                "socket_duplicate_failed", "socket_close_failed", "socket_binder_failed", "socket_setup_rejected" -> {
+                    code == "INTERNAL" && stage == "socket_protection"
+                }
+
+                "socket_protect_failed" -> {
+                    code == "SOCKET_PROTECTION_FAILED" && stage == "socket_protection"
+                }
+
+                "socket_bind_failed", "socket_bind_exhausted" -> {
+                    code == "SOCKET_AFFINITY_INVALID" && stage == "socket_connect"
+                }
+
+                "h2_ping_timeout", "h3_ack_stalled", "driver_shutdown_timeout" -> {
+                    code == "PACKET_RECEIVE_STALLED" && stage == "packet_receive"
+                }
+
+                else -> {
+                    false
+                }
+            }
+        return detail?.takeIf { valid }
+    }
+
     private val sources = setOf("unknown", "config", "runtime", "platform", "active_probe", "frontend")
     private val availability = setOf("observed", "inferred", "unavailable", "stale", "not_applicable")
     private val instanceId = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")

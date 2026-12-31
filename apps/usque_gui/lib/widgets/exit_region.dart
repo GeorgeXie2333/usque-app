@@ -120,30 +120,56 @@ Future<bool> confirmExitChoice(
   final s = app.strings;
   final explainSmart = !scene && needsSmartRegionNotice(app, _regionOf(next));
   final notices = exitChangeNotices(app, base, next, scene: scene);
-  if (notices.isEmpty && !explainSmart) return true;
-  return confirmExitChange(
-    context,
-    s,
-    notices.join('\n\n'),
-    explainSmart: explainSmart,
-    firefox:
-        explainSmart &&
-        app.firefoxRegionClient
-                ?.firefoxPool(base.id)
-                .value
-                ?.availableFor(base.id) ==
-            true,
-    title: switch (next) {
-      DefaultExit() => s.get('region_home_default'),
-      RegionExit() => null,
-      ChainExit() => s.chain('title'),
-    },
-    icon: switch (next) {
-      DefaultExit() => LucideIcons.globe,
-      RegionExit() => LucideIcons.mapPin,
-      ChainExit() => LucideIcons.link,
-    },
-  );
+  if ((notices.isNotEmpty || explainSmart) &&
+      !await confirmExitChange(
+        context,
+        s,
+        notices.join('\n\n'),
+        explainSmart: explainSmart,
+        firefox:
+            explainSmart &&
+            app.firefoxRegionClient
+                    ?.firefoxPool(base.id)
+                    .value
+                    ?.availableFor(base.id) ==
+                true,
+        title: switch (next) {
+          DefaultExit() => s.get('region_home_default'),
+          RegionExit() => null,
+          ChainExit() => s.chain('title'),
+        },
+        icon: switch (next) {
+          DefaultExit() => LucideIcons.globe,
+          RegionExit() => LucideIcons.mapPin,
+          ChainExit() => LucideIcons.link,
+        },
+      )) {
+    return false;
+  }
+  if (!scene &&
+      next is RegionExit &&
+      next.gateCount != null &&
+      app.snapshot.isConnected &&
+      !base.chainEnabled &&
+      sameExitInputs(app.activeProfile, base)) {
+    if (!context.mounted) return false;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final notice = messenger?.showSnackBar(
+      SnackBar(content: Text('VPN Gate · ${s.chain('checking')}')),
+    );
+    final ready = await app.checkGateRegion(next.region.country);
+    notice?.close();
+    if (!context.mounted) return false;
+    if (!ready && next.gateCount == 1) {
+      return confirmExitChange(
+        context,
+        s,
+        s.get('region_preflight_failed'),
+        title: s.countryName(next.region.country),
+      );
+    }
+  }
+  return true;
 }
 
 /// Records the one-time explanations shown for [next].

@@ -10,6 +10,7 @@ mod probe;
 mod race;
 mod relay;
 mod smart;
+mod strict;
 pub(crate) use race::terminal as terminal_failure;
 pub(crate) use smart::Endpoints;
 #[cfg(test)]
@@ -32,7 +33,7 @@ use tokio_util::sync::CancellationToken;
 use usque_core::exit_region::{ExitRegionSettings, MAX_NODES, ROUND_LIMIT};
 use usque_core::vpngate::{
     CatalogueHttp, CatalogueStore, DirectoryDownloader, DirectoryError, GateFailure,
-    PreparedProfile, ServerSummary, WarpCatalogueSource,
+    PreparedProfile, RegionCandidate, ServerSummary, WarpCatalogueSource,
 };
 use usque_core::{AddressFamily, DataPlaneMode, Profile, TransportPolicy};
 
@@ -46,6 +47,16 @@ pub enum RegionError {
     NoNodes,
     #[error("exit_region_helper_unavailable")]
     HelperUnavailable,
+    #[error("exit_region_config")]
+    Configuration,
+    #[error("exit_region_quic_silent")]
+    QuicSilent,
+    #[error("exit_region_handshake")]
+    Handshake,
+    #[error("exit_region_migration")]
+    Migration,
+    #[error("exit_region_unverified")]
+    Unverified,
     #[error("exit_region_wrong_country")]
     WrongCountry,
     #[error("exit_region_timeout")]
@@ -61,7 +72,12 @@ impl RegionError {
             Self::MissingHelper => Code::RegionConfigurationInvalid,
             Self::DirectoryUnavailable => Code::RegionDirectoryUnavailable,
             Self::NoNodes => Code::RegionNoAvailableNodes,
-            Self::HelperUnavailable => Code::RegionHelperUnavailable,
+            Self::Configuration
+            | Self::QuicSilent
+            | Self::Handshake
+            | Self::Migration
+            | Self::Unverified
+            | Self::HelperUnavailable => Code::RegionHelperUnavailable,
             Self::WrongCountry => Code::RegionExitMismatch,
             Self::Timeout => Code::RegionTimeout,
             Self::Cleanup => Code::RegionCleanupFailed,
@@ -197,7 +213,7 @@ struct Selection<'a> {
     settings: &'a ExitRegionSettings,
     store: &'a CatalogueStore,
     manual: Option<&'a PreparedProfile>,
-    candidates: Option<std::vec::IntoIter<ServerSummary>>,
+    candidates: Option<std::vec::IntoIter<RegionCandidate>>,
     /// Nodes that led to another country.
     wrong: std::collections::HashSet<String>,
 }
@@ -239,18 +255,25 @@ impl Selection<'_> {
                 return Err(RegionError::DirectoryUnavailable);
             }
             let excluded = check.map_or_else(|| self.wrong.clone(), check::ExitCheck::excluded);
-            let mut nodes = self
-                .store
-                .region_candidates(&self.settings.country, &excluded)
-                .map_err(|_| RegionError::DirectoryUnavailable)?;
-            // Cooling is a preference. A refreshed single-server pool may be
-            // the only way back. Never select a wrong-country helper this round.
-            if nodes.is_empty() && excluded != self.wrong {
-                nodes = self
-                    .store
-                    .region_candidates(&self.settings.country, &self.wrong)
-                    .map_err(|_| RegionError::DirectoryUnavailable)?;
-            }
+            let store = self.store.clone();
+            let country = self.settings.country.clone();
+            let wrong = self.wrong.clone();
+            let nodes = tokio::task::spawn_blocking(move || {
+                let load = |exclude| {
+                    store
+                        .regional_plan(&country, exclude)
+                        .map(|plan| plan.map(|(nodes, _)| nodes).unwrap_or_default())
+                };
+                let nodes = load(&excluded)?;
+                if nodes.is_empty() && excluded != wrong {
+                    load(&wrong)
+                } else {
+                    Ok(nodes)
+                }
+            })
+            .await
+            .map_err(|_| RegionError::DirectoryUnavailable)?
+            .map_err(|_| RegionError::DirectoryUnavailable)?;
             telemetry.recovery_progress(|p| {
                 p.gate_candidates = nodes.len() as u32;
                 if refreshed.is_ok() {
@@ -260,6 +283,7 @@ impl Selection<'_> {
             if nodes.is_empty() {
                 return Err(RegionError::NoNodes);
             }
+            telemetry.region_gate_count(self.wrong.len() + nodes.len());
             self.candidates = Some(nodes.into_iter());
         }
         // The scheduler consumes this slot even if A could not be opened.
@@ -271,7 +295,7 @@ impl Selection<'_> {
         if let Some(check) = check
             && let Some(profile) = check
                 .prefetch
-                .take(self.store, node, &self.settings.country, cancel)
+                .take(self.store, node.summary(), &self.settings.country, cancel)
                 .await
         {
             return Ok(profile);
@@ -280,9 +304,9 @@ impl Selection<'_> {
             return Err(RegionError::HelperUnavailable);
         }
         downloader
-            .prepare_region_node(node, &self.settings.country, primary, &mirror, cancel)
+            .prepare_region_candidate(node, &self.settings.country, network, cancel)
             .await
-            .map_err(|_| RegionError::HelperUnavailable)
+            .map_err(|_| RegionError::Configuration)
     }
 }
 
@@ -382,7 +406,7 @@ pub(crate) fn connect<'a>(
         match result {
             Ok(admitted) => {
                 if let Some(check) = identity.region.as_deref().and_then(RegionRoute::check) {
-                    check.admitted(admitted.helper);
+                    check.admitted_from(admitted.helper, admitted.source == "vpngate");
                 }
                 telemetry.finish_region_round(Some(admitted.source));
                 Ok(admitted.connection)
@@ -593,6 +617,7 @@ impl Attempt<'_> {
         network: InternalNetwork,
     ) -> DialResult {
         let check = self.identity.region.as_deref().and_then(RegionRoute::check);
+        self.telemetry.region_stage("config");
         let mut prepared =
             Box::pin(selection.prepare(&network, &self.cancel, check, self.telemetry)).await?;
         if self.cancel.is_cancelled() {
@@ -615,6 +640,7 @@ impl Attempt<'_> {
             .map_err(|_| RegionError::HelperUnavailable)?;
             return self.dial_target(Helper::Socks(proxy)).await;
         }
+        self.telemetry.region_stage("helper");
         let (mut driver, tunnel, params) = Box::pin(crate::vpngate::GateDriver::start(
             &mut prepared,
             network,
@@ -683,14 +709,20 @@ impl Attempt<'_> {
             .profile
             .active_region()
             .is_some_and(|region| !region.automatic());
-        let setup = Arc::new(relay::Setup::new(helper, manual));
+        let mut setup = relay::Setup::new(helper, manual);
+        if self.source == "vpngate" && !manual {
+            setup.gate = Some(Arc::default());
+            self.telemetry.region_stage("quic");
+        }
+        let setup = Arc::new(setup);
         let identity = self
             .identity
             .on_route(Some(RegionRoute::Relay(setup.clone())));
+        let dial_cancel = self.cancel.child_token();
         let telemetry = self
             .telemetry
             .clone()
-            .with_startup_cancellation(self.cancel.clone());
+            .with_startup_cancellation(dial_cancel.clone());
         let mut dial = Box::pin(crate::netstack::connect_single_with_policy(
             self.profile,
             &identity,
@@ -699,7 +731,24 @@ impl Attempt<'_> {
         ));
         let mut observed = None;
         let (tunnel, family) = tokio::select! {
+            biased;
             result = &mut dial => result,
+            reason = async {
+                match &setup.gate {
+                    Some(watch) => watch.timeout(self.telemetry).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                // Revoke the entire endpoint race, then join every worker.
+                // A pin, socket protection or cleanup failure still wins.
+                dial_cancel.cancel();
+                match dial.await {
+                    Ok(connection) => connection.shutdown().await,
+                    Err(error) if race::terminal(&error) => return Err(error),
+                    Err(_) => {}
+                }
+                return Err(reason.into());
+            }
             country = Box::pin(setup.observe(self.deadline, &self.cancel)), if manual => {
                 observed = country;
                 dial.await

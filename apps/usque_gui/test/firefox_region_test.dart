@@ -469,7 +469,7 @@ void main() {
   });
 
   testWidgets(
-    'interactive auth client supports email+password+2FA and browser WebChannel sign-in',
+    'interactive auth client launches browser WebChannel sign-in directly after consent',
     (tester) async {
       final engine = _InteractiveEngine();
       final app = await pumpWorkflow(tester, engine);
@@ -482,30 +482,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Flow 1: Email/password + 2FA code.
+      // Closing the sign-in WebView before completion returns to consent cleanly.
       await _tap(tester, 'region-firefox');
-      await _tap(tester, 'firefox-submit');
-      await tester.enterText(_key('firefox-email'), 'alice@example.com');
-      await tester.enterText(_key('firefox-password'), 'secret-pass');
-      await _tap(tester, 'firefox-password-submit');
-      await tester.pump(const Duration(milliseconds: 600));
+      await _tap(tester, 'firefox-submit', busy: true);
+      expect(engine.browserOpened, isTrue);
+      FirefoxBrowserBridge.dispatchClosed();
       await tester.pumpAndSettle();
-      expect(_key('firefox-code'), findsOneWidget);
-      await tester.enterText(_key('firefox-code'), '123456');
-      await _tap(tester, 'firefox-code-submit');
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
-      expect(engine.pool.value?.maskedAccount, 'a***@example.test');
-
-      // Remove source.
-      await _tap(tester, 'region-firefox');
-      await _tap(tester, 'firefox-remove');
+      expect(_key('firefox-submit'), findsOneWidget);
       expect(engine.pool.value, isNull);
 
-      // Flow 2: In-app browser WebChannel sign-in.
-      await _tap(tester, 'region-firefox');
-      await _tap(tester, 'firefox-submit');
-      await _tap(tester, 'firefox-browser-signin', busy: true);
+      // Re-opening and completing WebChannel sign-in enrolls the pool and closes WebView.
+      engine.browserOpened = false;
+      await _tap(tester, 'firefox-submit', busy: true);
       expect(engine.browserOpened, isTrue);
       final token = 'ab' * 32;
       FirefoxBrowserBridge.dispatchSession(
@@ -519,6 +507,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(engine.browserClosed, isTrue);
       expect(engine.pool.value?.maskedAccount, 'a***@example.test');
+
+      // Remove source.
+      await _tap(tester, 'region-firefox');
+      await _tap(tester, 'firefox-remove');
+      expect(engine.pool.value, isNull);
     },
   );
 
@@ -573,19 +566,6 @@ class _InteractiveEngine extends _Engine implements FirefoxRegionAuthClient {
   }
 
   @override
-  Future<FirefoxJobState> startFirefoxPasswordLogin({
-    required String profileId,
-    required int acceptedVersion,
-    required String email,
-    required String password,
-  }) async {
-    expect(acceptedVersion, firefoxNoticeVersion);
-    _profileId = profileId;
-    _step = 'need_email_code';
-    return const FirefoxJobState(jobId: 'job-pw', step: 'working');
-  }
-
-  @override
   Future<FirefoxJobState> startFirefoxBrowserLogin({
     required String profileId,
     required int acceptedVersion,
@@ -596,16 +576,6 @@ class _InteractiveEngine extends _Engine implements FirefoxRegionAuthClient {
     _profileId = profileId;
     _step = 'done';
     return const FirefoxJobState(jobId: 'job-web', step: 'working');
-  }
-
-  @override
-  Future<FirefoxJobState> submitFirefoxCode({
-    required String jobId,
-    required String code,
-  }) async {
-    expect(code, '123456');
-    _step = 'done';
-    return FirefoxJobState(jobId: jobId, step: 'working');
   }
 
   @override

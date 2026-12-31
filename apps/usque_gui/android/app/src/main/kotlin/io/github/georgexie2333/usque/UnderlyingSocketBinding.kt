@@ -1,6 +1,8 @@
 package io.github.georgexie2333.usque
 
 import android.system.ErrnoException
+import android.system.OsConstants
+import java.io.IOException
 import java.util.IdentityHashMap
 
 // OsConstants.ENONET needs API 31. Android's ARM/x86 NDK asm headers include
@@ -8,9 +10,15 @@ import java.util.IdentityHashMap
 private const val ANDROID_ENONET = 64
 
 internal object UnderlyingSocketBindingResult {
+    // JNI contract with AndroidSocketProtector. Unknown results fail closed.
     const val BOUND = 0
     const val STALE = 1
     const val REJECTED = 2
+    const val PROTECTION_FAILED = 3
+    const val DUPLICATE_FAILED = 4
+    const val BIND_FAILED = 5
+    const val TRANSIENT_BIND = 6
+    const val CLOSE_FAILED = 7
 }
 
 /** Protects and binds only the selected generation; rejected sockets never gain a fallback route. */
@@ -23,7 +31,7 @@ internal class UnderlyingSocketBinding<N : Any, D : Any>(
     private val duplicate: (Int) -> D,
     private val bindToNetwork: (N, D) -> Unit,
     private val close: (D) -> Unit,
-    private val isNetworkGoneException: (Exception) -> Boolean = ::isUnderlyingNetworkGone,
+    private val classifyBind: (Exception) -> Int? = ::classifyNetworkBinding,
 ) {
     fun bind(
         descriptor: Int,
@@ -41,7 +49,7 @@ internal class UnderlyingSocketBinding<N : Any, D : Any>(
                     false
                 }
             // Protection failures remain terminal even if the network changed at the same time.
-            if (!protected) return UnderlyingSocketBindingResult.REJECTED
+            if (!protected) return UnderlyingSocketBindingResult.PROTECTION_FAILED
         }
         val protectedStatus = bindingStatus(expectedGeneration, network)
         if (protectedStatus != UnderlyingSocketBindingResult.BOUND) return protectedStatus
@@ -49,7 +57,7 @@ internal class UnderlyingSocketBinding<N : Any, D : Any>(
             try {
                 duplicate(descriptor)
             } catch (_: Exception) {
-                return UnderlyingSocketBindingResult.REJECTED
+                return UnderlyingSocketBindingResult.DUPLICATE_FAILED
             }
         var result: Int
         try {
@@ -60,23 +68,28 @@ internal class UnderlyingSocketBinding<N : Any, D : Any>(
                         bindToNetwork(network, copy)
                         bindingStatus(expectedGeneration, network)
                     } catch (error: Exception) {
-                        val status = bindingStatus(expectedGeneration, network)
-                        when {
-                            status != UnderlyingSocketBindingResult.BOUND -> status
-                            isNetworkGoneException(error) -> UnderlyingSocketBindingResult.STALE
-                            else -> UnderlyingSocketBindingResult.REJECTED
-                        }
+                        classifyBind(error)
+                            ?: if (bindingStatus(expectedGeneration, network) == UnderlyingSocketBindingResult.STALE) {
+                                UnderlyingSocketBindingResult.STALE
+                            } else {
+                                UnderlyingSocketBindingResult.BIND_FAILED
+                            }
                     }
             }
         } finally {
             try {
                 close(copy)
             } catch (_: Exception) {
-                result = UnderlyingSocketBindingResult.REJECTED
+                result = UnderlyingSocketBindingResult.CLOSE_FAILED
             }
         }
         if (destroyed()) return UnderlyingSocketBindingResult.REJECTED
-        return if (result == UnderlyingSocketBindingResult.BOUND) bindingStatus(expectedGeneration, network) else result
+        // A changed network supersedes successful or transient work, never a denial or cleanup failure.
+        if (result == UnderlyingSocketBindingResult.BOUND || result == UnderlyingSocketBindingResult.TRANSIENT_BIND) {
+            val status = bindingStatus(expectedGeneration, network)
+            if (status != UnderlyingSocketBindingResult.BOUND) return status
+        }
+        return result
     }
 
     private fun bindingStatus(
@@ -102,22 +115,33 @@ internal class UnderlyingSocketBinding<N : Any, D : Any>(
         }
 }
 
-/** Network.bindSocket preserves netd's errno in a SocketException cause. Only ENONET proves loss. */
-internal fun isUnderlyingNetworkGone(error: Throwable): Boolean =
-    hasNetworkBindingErrno(error, ANDROID_ENONET) { cause -> (cause as? ErrnoException)?.errno }
+/** Only Network.bindSocket I/O errors are eligible. Never parse the exception message. */
+private fun classifyNetworkBinding(error: Exception): Int? =
+    classifyNetworkBinding(
+        error,
+        setOf(OsConstants.ENETDOWN, OsConstants.ENETUNREACH, OsConstants.EHOSTUNREACH, OsConstants.EADDRNOTAVAIL),
+    ) { cause -> (cause as? ErrnoException)?.errno }
 
 /** Kept platform-free so errno matching and malformed cause chains can be tested on the host. */
-internal fun hasNetworkBindingErrno(
+internal fun classifyNetworkBinding(
     error: Throwable,
-    expectedErrno: Int,
+    transientErrors: Set<Int>,
     errnoOf: (Throwable) -> Int?,
-): Boolean {
+): Int? {
+    if (error !is IOException) return UnderlyingSocketBindingResult.BIND_FAILED
     val visited = IdentityHashMap<Throwable, Boolean>()
     var cause: Throwable? = error
     while (cause != null && visited.put(cause, true) == null) {
-        val errno = errnoOf(cause)
-        if (errno != null) return errno == expectedErrno
+        if (cause is SecurityException) return UnderlyingSocketBindingResult.BIND_FAILED
+        when (errnoOf(cause)) {
+            null -> Unit
+            ANDROID_ENONET -> return UnderlyingSocketBindingResult.STALE
+            in transientErrors -> return UnderlyingSocketBindingResult.TRANSIENT_BIND
+            else -> return UnderlyingSocketBindingResult.BIND_FAILED
+        }
         cause = cause.cause
     }
-    return false
+    // An untyped I/O error alone cannot authorize a retry. A separately
+    // observed network replacement still invalidates this descriptor.
+    return null
 }

@@ -204,6 +204,20 @@ fn failure_value(failure: &usque_core::TransportFailure) -> Value {
         "severity": failure.severity,
     });
     // Never copy a free-form detail into the native timeline.
+    if let Some(detail) = failure.sanitized_detail.as_deref()
+        && (usque_core::failure::socket_setup::classification(detail)
+            == Some((failure.code, failure.stage))
+            || matches!(
+                (failure.code, failure.stage, detail),
+                (
+                    Code::PacketReceiveStalled,
+                    Stage::PacketReceive,
+                    "h2_ping_timeout" | "h3_ack_stalled" | "driver_shutdown_timeout"
+                )
+            ))
+    {
+        value["sanitized_detail"] = json!(detail);
+    }
     let rejection = match (
         failure.code,
         failure.stage,
@@ -343,6 +357,39 @@ mod tests {
                 "packet_actual_length":1280, "packet_declared_length":1400
             })
         );
+    }
+
+    #[test]
+    fn setup_and_liveness_reasons_require_matching_typed_evidence() {
+        use usque_core::failure::socket_setup as setup;
+        use usque_transport::TransportError;
+        for (error, detail) in [
+            (TransportError::H2LivenessTimeout, "h2_ping_timeout"),
+            (TransportError::H3LivenessTimeout, "h3_ack_stalled"),
+            (
+                TransportError::SocketProtection(setup::BIND_EXHAUSTED.into()),
+                setup::BIND_EXHAUSTED,
+            ),
+            (
+                TransportError::SocketProtection(setup::PROTECT.into()),
+                setup::PROTECT,
+            ),
+            (
+                TransportError::SocketProtection(setup::CREATE.into()),
+                setup::CREATE,
+            ),
+            (
+                TransportError::SocketProtection(setup::LOCAL_BIND.into()),
+                setup::LOCAL_BIND,
+            ),
+        ] {
+            let mut failure = error.failure(None, None);
+            assert_eq!(failure_value(&failure)["sanitized_detail"], detail);
+            failure.stage = TransportStage::PacketSend;
+            assert!(failure_value(&failure).get("sanitized_detail").is_none());
+            failure.sanitized_detail = Some("private.example:443 token".into());
+            assert!(!failure_value(&failure).to_string().contains("private"));
+        }
     }
 
     #[test]

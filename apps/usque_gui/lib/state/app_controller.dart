@@ -646,6 +646,32 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  Future<bool> checkGateRegion(String country) async {
+    final engine = _engine;
+    final epoch = networkSettings.state?.sourceEpoch;
+    if (engine is! MethodChannelEngineClient ||
+        epoch == null ||
+        epoch.isEmpty ||
+        engineCapabilities?.vpnGateEpochRequests != true) {
+      return true;
+    }
+    try {
+      return await engine
+          .checkGateRegion(
+            VpnGateNodeRequest(
+              operationId: newVpnGateOperationId(),
+              action: 'prefetch_region',
+              countryCode: country,
+              accountId: activeProfile.id,
+              expectedSourceEpoch: epoch,
+            ),
+          )
+          .timeout(const Duration(seconds: 4), onTimeout: () => false);
+    } on Object {
+      return false;
+    }
+  }
+
   Future<void> vpnGateNode(VpnGateNodeRequest request) {
     final engine = _engine;
     if (engine is VpnGateClient &&

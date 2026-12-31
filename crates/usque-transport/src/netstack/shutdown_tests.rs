@@ -200,6 +200,10 @@ async fn h3_shutdown_wait_has_a_non_fallback_timeout() {
         let failure = reconnect_failure(pump.await);
         assert_eq!(before.elapsed(), PACKET_SEND_TIMEOUT);
         assert_eq!(failure.code, TransportFailureCode::PacketReceiveStalled);
+        assert_eq!(
+            failure.sanitized_detail.as_deref(),
+            Some("driver_shutdown_timeout")
+        );
         assert!(!failure.fallback_allowed);
         timeout(Duration::from_secs(1), finish_tx.closed())
             .await
