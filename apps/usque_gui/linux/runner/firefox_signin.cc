@@ -1,7 +1,9 @@
 #include "firefox_signin.h"
 
-#include <dlfcn.h>
 #include <cstring>
+
+#ifndef USQUE_PREVIEW
+#include <dlfcn.h>
 #include <memory>
 #include <string>
 
@@ -183,13 +185,14 @@ void SetBool(void* settings, const char* name, gboolean value) {
 }
 
 }  // namespace
+#endif  // !USQUE_PREVIEW
 
 bool usque_firefox_signin_method(GtkWindow* parent,
                                  FlMethodChannel* channel,
                                  FlMethodCall* call) {
   const char* name = fl_method_call_get_name(call);
   if (strcmp(name, "closeFirefoxBrowserSignIn") == 0) {
-    CloseInternal(false);
+    usque_firefox_signin_close();
     fl_method_call_respond_success(call, nullptr, nullptr);
     return true;
   }
@@ -294,4 +297,8 @@ bool usque_firefox_signin_method(GtkWindow* parent,
 #endif
 }
 
-void usque_firefox_signin_close() { CloseInternal(false); }
+void usque_firefox_signin_close() {
+#ifndef USQUE_PREVIEW
+  CloseInternal(false);
+#endif
+}
