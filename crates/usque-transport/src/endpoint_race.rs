@@ -15,7 +15,7 @@ use crate::recovery_policy::RecoveryDecision;
 pub(crate) const FAMILY_DELAY: Duration = Duration::from_millis(250);
 
 mod automatic;
-pub(crate) use automatic::race_automatic_with_h3_timeout;
+pub(crate) use automatic::{automatic_h3_endpoints, race_automatic_with_h3_timeout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RacePolicy {

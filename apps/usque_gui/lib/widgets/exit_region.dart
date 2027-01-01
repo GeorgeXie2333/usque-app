@@ -96,6 +96,9 @@ List<String> exitChangeNotices(
     if (enabling && !scene && regionTransportChanges(s, base).isNotEmpty)
       regionRuntimeHint(s, base),
     if (region?.direct == true) s.get('region_direct_warning'),
+    if (region?.carrier == RegionCarrierMode.h2Relay &&
+        base.exitRegion?.carrier != RegionCarrierMode.h2Relay)
+      s.get('region_h2_notice'),
     if (!scene && needsChainNotice(app, base, _chainOf(next)))
       s.get('exit_chain_notice'),
     // A chain brings its own DNS settings page. The default exit has none, so

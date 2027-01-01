@@ -78,6 +78,7 @@ class UsqueVpnService : VpnService() {
         const val MSG_ENDPOINT_SUBSCRIPTION_EVENT = 25
         const val MSG_CONNECT = 26
         const val MSG_FIREFOX_REGION = 27
+        const val MSG_REGION_COVER = 28
 
         private const val NATIVE_STATUS_INTERVAL_MILLIS = 1_000L
         private const val PHYSICAL_NETWORK_WAIT_MILLIS = 8_000L
@@ -429,6 +430,11 @@ class UsqueVpnService : VpnService() {
                         true
                     }
 
+                    MSG_REGION_COVER -> {
+                        regionCoverCommand(Message.obtain(message))
+                        true
+                    }
+
                     else -> {
                         false
                     }
@@ -599,6 +605,30 @@ class UsqueVpnService : VpnService() {
                     data =
                         Bundle().apply {
                             putString("firefox_metadata", response)
+                        }
+                }
+            mainHandler.post { val _ = runCatching { request.replyTo?.send(reply) } }
+        }
+    }
+
+    private fun regionCoverCommand(request: Message) {
+        settingsExecutor.execute {
+            val fileBytes = request.data.getByteArray("cover_bytes") ?: ByteArray(0)
+            var response: String? = null
+            try {
+                val command = request.data.getString("cover_command").orEmpty()
+                require(command.length <= 8 * 1024 && fileBytes.size <= 64 * 1024)
+                response = NativeEngine.regionCover(settingsPath, command, fileBytes)
+            } catch (_: Exception) {
+                response = null
+            } finally {
+                fileBytes.fill(0)
+            }
+            val reply =
+                Message.obtain(null, MSG_REGION_COVER, request.arg1, 0).apply {
+                    data =
+                        Bundle().apply {
+                            putString("cover_response", response)
                         }
                 }
             mainHandler.post { val _ = runCatching { request.replyTo?.send(reply) } }

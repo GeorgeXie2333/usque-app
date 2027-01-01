@@ -80,6 +80,7 @@ pub(crate) fn apply_smart_preset(
 ) {
     if let Some(region) = profile
         .active_region()
+        .filter(|settings| settings.carrier != usque_core::exit_region::RegionCarrierMode::H2Relay)
         .and_then(|settings| settings.smart_preset())
     {
         plan.region_helper = Some(agent_v1::RegionHelperPolicy {
@@ -366,6 +367,12 @@ fn masque_udp(profile: &Profile, home_udp: bool) -> bool {
     home_udp || profile.active_groups().is_some()
 }
 
+// An exit-region session may bootstrap underlay A or return B over HTTP/2
+// (TCP/443) even though the runtime profile forces TransportPolicy::Http3 on B.
+fn masque_tcp(profile: &Profile, home_tcp: bool) -> bool {
+    home_tcp || profile.active_region().is_some()
+}
+
 fn automatic_policy_to_proto(
     profile: &Profile,
     policy: usque_core::AutomaticEndpointPolicy,
@@ -378,7 +385,7 @@ fn automatic_policy_to_proto(
         port: u32::from(policy.port),
         ipv4: policy.ipv4,
         ipv6: policy.ipv6,
-        tcp: policy.tcp,
+        tcp: masque_tcp(profile, policy.tcp),
         udp: masque_udp(profile, policy.udp),
     }
 }
@@ -392,8 +399,11 @@ pub(crate) fn preset_policy(profile: &Profile, hostname: &str) -> agent_v1::Pres
         } else {
             String::new()
         },
-        tcp: profile.data_plane == usque_core::DataPlaneMode::ConnectIp
-            && profile.transport != usque_core::TransportPolicy::Http3,
+        tcp: masque_tcp(
+            profile,
+            profile.data_plane == usque_core::DataPlaneMode::ConnectIp
+                && profile.transport != usque_core::TransportPolicy::Http3,
+        ),
         udp: masque_udp(
             profile,
             profile.data_plane == usque_core::DataPlaneMode::L4Proxy
@@ -412,8 +422,11 @@ pub(crate) fn hostname_policy(
         port: u32::from(port),
         ipv4: !matches!(profile.ip_policy, IpPolicy::Ipv6Only),
         ipv6: !matches!(profile.ip_policy, IpPolicy::Ipv4Only),
-        tcp: profile.data_plane == usque_core::DataPlaneMode::ConnectIp
-            && profile.transport != usque_core::TransportPolicy::Http3,
+        tcp: masque_tcp(
+            profile,
+            profile.data_plane == usque_core::DataPlaneMode::ConnectIp
+                && profile.transport != usque_core::TransportPolicy::Http3,
+        ),
         udp: masque_udp(
             profile,
             profile.data_plane == usque_core::DataPlaneMode::L4Proxy
@@ -581,5 +594,55 @@ mod subscription_plan_tests {
         let policy = domain_plan.hostname_endpoint_policy.unwrap();
         assert_eq!(policy.hostname, "edge.example.com");
         assert!(!policy.ipv4 && policy.ipv6);
+    }
+
+    #[test]
+    fn exit_region_authorizes_masque_tcp_and_h2_relay_omits_smart_preset() {
+        use usque_core::exit_region::{ExitRegionSettings, RegionCarrierMode};
+        use usque_core::{EndpointPresetTier, TransportPolicy};
+
+        let mut profile = Profile {
+            transport: TransportPolicy::Http3,
+            ip_policy: IpPolicy::Ipv4Only,
+            exit_region: Some(Box::new(ExitRegionSettings {
+                enabled: true,
+                country: "US".into(),
+                carrier: RegionCarrierMode::DirectUdp,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        profile.endpoint.selection = usque_core::EndpointSelection::Automatic;
+        profile.apply_region_transport();
+
+        let mut plan = tunnel_plan_from_assignment(
+            &profile,
+            Ipv4Addr::new(172, 16, 0, 2),
+            Ipv6Addr::UNSPECIFIED,
+            &[],
+            true,
+        );
+        apply_smart_preset(&mut plan, &profile, EndpointPresetTier::Free);
+        assert!(plan.automatic_endpoint_policy.as_ref().unwrap().tcp);
+        assert!(preset_policy(&profile, "edge.example.org").tcp);
+        assert!(hostname_policy(&profile, "edge.example.net", 443).tcp);
+        assert!(
+            plan.region_helper
+                .as_ref()
+                .and_then(|h| h.smart_preset.as_ref())
+                .is_some()
+        );
+
+        profile.exit_region.as_mut().unwrap().carrier = RegionCarrierMode::H2Relay;
+        let mut h2_plan = tunnel_plan_from_assignment(
+            &profile,
+            Ipv4Addr::new(172, 16, 0, 2),
+            Ipv6Addr::UNSPECIFIED,
+            &[],
+            true,
+        );
+        apply_smart_preset(&mut h2_plan, &profile, EndpointPresetTier::Free);
+        assert!(h2_plan.automatic_endpoint_policy.as_ref().unwrap().tcp);
+        assert!(h2_plan.region_helper.is_none());
     }
 }

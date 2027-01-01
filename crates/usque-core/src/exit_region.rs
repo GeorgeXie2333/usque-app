@@ -1,14 +1,58 @@
 //! A region applies to WARP, independently of the saved long-lived chain.
 //! Only references belong here. No credentials, observations, or resolved peers.
+pub mod cover;
+
 use crate::{
     ConfigError, DataPlaneMode, Profile, ProxyDnsMode, TransportPolicy,
     chain_exit::{ChainExitSettings, ChainSource},
     vpngate::{Selection, VpnGateSettings},
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 pub const MAX_NODES: usize = 5;
 pub const ROUND_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Carrier path for an admitted WARP exit-region session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionCarrierMode {
+    /// Underlay A uses Auto (H3/H2); admitted B migrates to direct OS UDP.
+    #[default]
+    DirectUdp,
+    /// Prefer direct OS UDP, automatically falling back to 5-tuple-pinned
+    /// H2-return when direct UDP is blocked or migration fails.
+    AutoH2Fallback,
+    /// Zero direct OS UDP: A uses HTTP/2 and admitted B returns over a
+    /// 5-tuple-pinned UDP socket inside A(H2).
+    H2Relay,
+}
+
+impl RegionCarrierMode {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::DirectUdp)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectUdp => "direct_udp",
+            Self::AutoH2Fallback => "auto_h2_fallback",
+            Self::H2Relay => "h2_relay",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +71,36 @@ pub struct ExitRegionSettings {
     /// Require a positive country check before admitting a Smart path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict: bool,
+    /// Carrier mode for the admitted WARP exit-region tunnel.
+    #[serde(default, skip_serializing_if = "RegionCarrierMode::is_default")]
+    pub carrier: RegionCarrierMode,
+    /// Anchor direct-UDP handshakes to the local nearest Cloudflare colo via
+    /// custom CfConnectionId (metal=0), gracefully falling back on rejection.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub near_edge_pin: bool,
+    /// Optional direct-UDP pre-migration GREASE (0x1a2a3a4a) VN probes (0..=16).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub grease_probes: u8,
+    /// Opaque ID of an imported app-scoped cover sequence; never a host path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_id: Option<Uuid>,
+}
+
+impl Default for ExitRegionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            country: String::new(),
+            node: None,
+            custom: None,
+            direct: false,
+            strict: false,
+            carrier: RegionCarrierMode::DirectUdp,
+            near_edge_pin: true,
+            grease_probes: 0,
+            cover_id: None,
+        }
+    }
 }
 
 impl ExitRegionSettings {
@@ -56,6 +130,8 @@ impl ExitRegionSettings {
             || self.strict && !self.automatic()
             || self.direct && self.custom.is_none()
             || self.node.is_some() && self.custom.is_some()
+            || self.grease_probes > cover::MAX_GREASE_PROBES
+            || self.cover_id.is_some_and(|id| id.is_nil())
         {
             return Err(ConfigError::InvalidExitRegion);
         }
@@ -133,13 +209,42 @@ mod tests {
 
     fn automatic() -> ExitRegionSettings {
         ExitRegionSettings {
-            strict: false,
             enabled: true,
             country: "JP".into(),
-            node: None,
-            custom: None,
-            direct: false,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn restricted_network_fields_default_cleanly_and_validate() {
+        let smart = automatic();
+        let legacy = serde_json::to_value(&smart).unwrap();
+        assert!(legacy.get("carrier").is_none());
+        assert!(legacy.get("near_edge_pin").is_none());
+        assert!(legacy.get("grease_probes").is_none());
+        assert!(legacy.get("cover_id").is_none());
+        let decoded: ExitRegionSettings =
+            serde_json::from_str(r#"{"enabled":true,"country":"JP"}"#).unwrap();
+        assert_eq!(decoded.carrier, RegionCarrierMode::DirectUdp);
+        assert!(decoded.near_edge_pin);
+        assert_eq!(decoded.grease_probes, 0);
+        assert_eq!(decoded.cover_id, None);
+
+        let mut custom = smart.clone();
+        custom.carrier = RegionCarrierMode::AutoH2Fallback;
+        custom.near_edge_pin = false;
+        custom.grease_probes = cover::MAX_GREASE_PROBES;
+        custom.cover_id = Some(Uuid::new_v4());
+        custom.validate().unwrap();
+        let roundtrip: ExitRegionSettings =
+            serde_json::from_value(serde_json::to_value(&custom).unwrap()).unwrap();
+        assert_eq!(roundtrip, custom);
+
+        custom.grease_probes = cover::MAX_GREASE_PROBES + 1;
+        assert!(custom.validate().is_err());
+        custom.grease_probes = 0;
+        custom.cover_id = Some(Uuid::nil());
+        assert!(custom.validate().is_err());
     }
 
     #[test]

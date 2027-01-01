@@ -112,6 +112,8 @@ internal object RegionStatusFields {
         if (dnsFailed !is Boolean) return null
         val systemDns = source.opt("system_dns") ?: ""
         if (systemDns !is String || systemDns !in setOf("", "ok", "failed")) return null
+        val viaH2Relay = source.opt("via_h2_relay") ?: false
+        if (viaH2Relay !is Boolean) return null
         val facts = recovery(source.keys().asSequence().associateWith { source.opt(it) })
         return linkedMapOf<String, Any>(
             "stage" to stage,
@@ -127,6 +129,7 @@ internal object RegionStatusFields {
             "sources" to sources,
             "verified_country" to verified,
             "source" to winner,
+            "via_h2_relay" to viaH2Relay,
         ) + facts
     }
 

@@ -152,6 +152,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
     private var pendingConfigurationFileResult: MethodChannel.Result? = null
     private var pickingRules = false
+    private var pickingCover = false
     private val configurationFilePicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val result = pendingConfigurationFileResult ?: return@registerForActivityResult
@@ -162,7 +163,7 @@ class MainActivity : FlutterFragmentActivity() {
             }
             try {
                 identityExecutor.execute {
-                    val file = WarpConfigurationFiles.read(contentResolver, uri, pickingRules)
+                    val file = WarpConfigurationFiles.read(contentResolver, uri, pickingRules, pickingCover)
                     runOnUiThread {
                         try {
                             if (!isDestroyed && pendingConfigurationFileResult === result) {
@@ -549,12 +550,17 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("CHAIN_FILE_UNAVAILABLE", "Paste the configuration text instead.", null)
                     }
                 }
-            } else if (call.method == "readWarpConfiguration" || call.method == "readMrsRuleSet") {
+            } else if (
+                call.method == "readWarpConfiguration" ||
+                call.method == "readMrsRuleSet" ||
+                call.method == "readRegionCoverFile"
+            ) {
                 if (pendingConfigurationFileResult != null) {
                     result.error("IMPORT_FILE_BUSY", "A file picker is already open.", null)
                 } else {
                     pendingConfigurationFileResult = result
                     pickingRules = call.method == "readMrsRuleSet"
+                    pickingCover = call.method == "readRegionCoverFile"
                     try {
                         configurationFilePicker.launch(arrayOf("*/*"))
                     } catch (_: Exception) {

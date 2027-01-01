@@ -100,12 +100,9 @@ async fn start_supervisor(
     let mut identity = identity;
     if smart {
         profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
-            strict: false,
             country: "JP".into(),
             enabled: true,
-            direct: false,
-            node: None,
-            custom: None,
+            ..Default::default()
         }));
         Arc::get_mut(&mut identity)
             .unwrap()
@@ -424,12 +421,9 @@ async fn smart_backoff_keeps_direct_tcp_udp_and_dns_with_proxy_blocked() {
     profile.frontends.socks5 = false;
     profile.kill_switch = true;
     profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
-        strict: false,
         country: "JP".into(),
         enabled: true,
-        direct: false,
-        node: None,
-        custom: None,
+        ..Default::default()
     }));
     let (mut tunnel, _unused, _incoming) = ManagedTunnelRuntime::packet_mux_test_channels(1);
     // Real supervisor with a one-packet WARP queue and real TUN mux.

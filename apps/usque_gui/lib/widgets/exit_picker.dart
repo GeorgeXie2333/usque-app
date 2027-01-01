@@ -700,11 +700,16 @@ class _ExitPickerState extends State<_ExitPicker> {
   }
 
   void _chooseCountry(String code) {
+    final retained = !widget.group ? _profile.exitRegion : null;
     _pick(
       RegionExit(
         ExitRegionSettings(
           country: code,
-          strict: !widget.group && _profile.exitRegion?.strict == true,
+          strict: retained?.strict == true,
+          carrier: retained?.carrier ?? RegionCarrierMode.directUdp,
+          nearEdgePin: retained?.nearEdgePin ?? true,
+          greaseProbes: retained?.greaseProbes ?? 0,
+          coverId: retained?.coverId,
         ),
         gateCount: _sources.gateOnly(code)
             ? _sources.gateCountries[code]

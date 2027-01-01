@@ -8,6 +8,7 @@ import '../core/chain_strings.dart';
 import '../core/country_strings.dart';
 import '../core/proton_strings.dart';
 import '../models/app_models.dart';
+import '../services/engine_client.dart';
 import '../state/app_controller.dart';
 import '../state/exit_choice.dart';
 import '../state/exit_region_sources.dart';
@@ -61,6 +62,16 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
   late ChainExitSettings? _custom = _saved?.custom;
   late bool _strict = _saved?.strict ?? false;
   late bool _direct = _saved?.direct ?? false;
+  late RegionCarrierMode _carrier =
+      _saved?.carrier ?? RegionCarrierMode.directUdp;
+  late bool _nearEdgePin = _saved?.nearEdgePin ?? true;
+  late int _greaseProbes = _saved?.greaseProbes ?? 0;
+  late String? _coverId = _saved?.coverId;
+  RegionCoverMetadata? _coverMeta;
+  bool _coverBusy = false;
+  String? _coverError;
+  late bool _networkExpanded =
+      _saved?.hasRestrictedNetworkCustomizations == true;
   bool _busy = false;
   bool _accepted = false;
   ScenarioGateLease? _owned;
@@ -77,6 +88,78 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     _sources.addListener(_sourcesChanged);
     unawaited(_sources.load());
     unawaited(_loadName());
+    unawaited(_loadCoverMetadata());
+  }
+
+  Future<void> _loadCoverMetadata() async {
+    final coverId = _coverId;
+    final client = app.regionCoverClient;
+    if (coverId == null || client == null) return;
+    try {
+      final list = await client.listRegionCovers();
+      if (!mounted || _coverId != coverId) return;
+      final match = list.where((item) => item.id == coverId).firstOrNull;
+      setState(() => _coverMeta = match);
+    } on Object {
+      // Keep the saved identifier intact if metadata cannot be queried yet.
+    }
+  }
+
+  Future<void> _importCover() async {
+    final client = app.regionCoverClient;
+    if (client == null || _busy || _coverBusy) return;
+    setState(() {
+      _coverBusy = true;
+      _coverError = null;
+    });
+    RegionCoverFile? picked;
+    try {
+      picked = await client.pickRegionCoverFile();
+      if (!mounted || picked == null) return;
+      if (!picked.isUsable) {
+        setState(() => _coverError = app.strings.get('region_cover_error'));
+        return;
+      }
+      final imported = await client.importRegionCover(picked);
+      if (!mounted) return;
+      final previousDraft = _coverId;
+      setState(() {
+        _coverId = imported.id;
+        _coverMeta = imported;
+        _coverError = null;
+        _error = null;
+      });
+      if (previousDraft != null &&
+          previousDraft != _saved?.coverId &&
+          previousDraft != imported.id) {
+        unawaited(
+          client.deleteRegionCover(previousDraft).catchError((_) => false),
+        );
+      }
+    } on Object {
+      if (mounted) {
+        setState(() => _coverError = app.strings.get('region_cover_error'));
+      }
+    } finally {
+      picked?.wipe();
+      if (mounted) setState(() => _coverBusy = false);
+    }
+  }
+
+  void _removeCover() {
+    final previous = _coverId;
+    setState(() {
+      _coverId = null;
+      _coverMeta = null;
+      _coverError = null;
+      _error = null;
+    });
+    if (previous != null && previous != _saved?.coverId) {
+      final client = app.regionCoverClient;
+      if (client != null) {
+        unawaited(client.deleteRegionCover(previous).catchError((_) => false));
+      }
+    }
   }
 
   void _sourcesChanged() => setState(() {});
@@ -149,6 +232,10 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
           _custom != null &&
           _custom!.source != ChainSource.protonVpn &&
           _direct,
+      carrier: _carrier,
+      nearEdgePin: _nearEdgePin,
+      greaseProbes: _greaseProbes,
+      coverId: _coverId,
     );
   }
 
@@ -169,6 +256,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     final details = [
       if (source.isNotEmpty)
         s.get('region_via').replaceAll('{source}', regionSourceLabel(source)),
+      if (snapshot.region?.viaH2Relay == true) s.get('region_h2_warp'),
       if (snapshot.region?.dnsFailed == true)
         "WARP · ${s.get('region_dns_failed')}",
       if (snapshot.region?.systemDns == 'failed')
@@ -710,6 +798,9 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
                 ],
               ],
             ),
+            if (_enabled &&
+                app.engineCapabilities?.exitRegionRestrictedNetwork == true)
+              _restrictedNetworkGroup(s),
             // Only differences from the saved transport need explaining.
             if (_enabled && regionTransportChanges(s, _base).isNotEmpty) ...[
               HintText(
@@ -721,6 +812,261 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _restrictedNetworkGroup(AppStrings s) {
+    final h2Only = _carrier == RegionCarrierMode.h2Relay;
+    final coverClient = app.regionCoverClient;
+    final coverSubtitle = _coverMeta != null
+        ? '${_coverMeta!.displayName} · ${s.get('region_cover_summary').replaceAll('{packets}', '${_coverMeta!.packetCount}').replaceAll('{ms}', '${_coverMeta!.durationMs}')}'
+        : _coverId != null
+        ? _coverId!
+        : s.get('region_cover_none');
+    return ContentGroup(
+      title: s.get('region_network_section'),
+      children: [
+        Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            key: const PageStorageKey<String>('region-restricted-section'),
+            initiallyExpanded: _networkExpanded,
+            onExpansionChanged: (open) =>
+                setState(() => _networkExpanded = open),
+            leading: const Icon(LucideIcons.shieldAlert, size: 18),
+            title: Text(s.get('region_network_section')),
+            subtitle: Text(s.get('region_network_hint')),
+            childrenPadding: EdgeInsets.zero,
+            children: [
+              Padding(
+                padding: RowInsets.row,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      s.get('region_carrier_title'),
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 8),
+                    LayoutBuilder(
+                      builder: (context, constraints) =>
+                          SegmentedButton<RegionCarrierMode>(
+                            key: const ValueKey('region-carrier'),
+                            direction:
+                                constraints.maxWidth < 460 ||
+                                    MediaQuery.textScalerOf(context).scale(1) >
+                                        1.3
+                                ? Axis.vertical
+                                : Axis.horizontal,
+                            showSelectedIcon: false,
+                            segments: [
+                              ButtonSegment<RegionCarrierMode>(
+                                value: RegionCarrierMode.directUdp,
+                                icon: const Icon(LucideIcons.zap, size: 16),
+                                label: Text(
+                                  s.get('region_carrier_direct'),
+                                  key: const ValueKey('region-carrier-direct'),
+                                ),
+                              ),
+                              ButtonSegment<RegionCarrierMode>(
+                                value: RegionCarrierMode.autoH2Fallback,
+                                icon: const Icon(LucideIcons.shield, size: 16),
+                                label: Text(
+                                  s.get('region_carrier_auto_h2'),
+                                  key: const ValueKey('region-carrier-auto-h2'),
+                                ),
+                              ),
+                              ButtonSegment<RegionCarrierMode>(
+                                value: RegionCarrierMode.h2Relay,
+                                icon: const Icon(LucideIcons.layers, size: 16),
+                                label: Text(
+                                  s.get('region_carrier_h2_relay'),
+                                  key: const ValueKey(
+                                    'region-carrier-h2-relay',
+                                  ),
+                                ),
+                              ),
+                            ],
+                            selected: {_carrier},
+                            onSelectionChanged: _busy
+                                ? null
+                                : (selection) => setState(() {
+                                    _carrier = selection.first;
+                                    _error = null;
+                                  }),
+                          ),
+                    ),
+                    const SizedBox(height: 8),
+                    HintText(
+                      s.get(switch (_carrier) {
+                        RegionCarrierMode.directUdp =>
+                          'region_carrier_direct_hint',
+                        RegionCarrierMode.autoH2Fallback =>
+                          'region_carrier_auto_h2_hint',
+                        RegionCarrierMode.h2Relay =>
+                          'region_carrier_h2_relay_hint',
+                      }),
+                      key: const ValueKey('region-carrier-hint'),
+                    ),
+                  ],
+                ),
+              ),
+              RowTileTheme(
+                child: Padding(
+                  padding: RowInsets.tile,
+                  child: SwitchListTile.adaptive(
+                    key: const ValueKey('region-near-edge-pin'),
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(s.get('region_near_edge_pin')),
+                    subtitle: Text(
+                      s.get(
+                        h2Only
+                            ? 'region_near_edge_h2_note'
+                            : 'region_near_edge_pin_hint',
+                      ),
+                    ),
+                    value: h2Only ? true : _nearEdgePin,
+                    onChanged: _busy || h2Only
+                        ? null
+                        : (v) => setState(() {
+                            _nearEdgePin = v;
+                            _error = null;
+                          }),
+                  ),
+                ),
+              ),
+              if (!h2Only) ...[
+                Padding(
+                  padding: RowInsets.row,
+                  child: Row(
+                    key: const ValueKey('region-grease-probes'),
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      const Icon(LucideIcons.radio, size: 18),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              s.get('region_grease_probes'),
+                              style: Theme.of(context).textTheme.bodyLarge,
+                            ),
+                            const SizedBox(height: 2),
+                            HintText(s.get('region_grease_probes_hint')),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        key: const ValueKey('region-grease-dec'),
+                        icon: const Icon(LucideIcons.minus, size: 16),
+                        onPressed: _busy || _greaseProbes <= 0
+                            ? null
+                            : () => setState(() {
+                                _greaseProbes--;
+                                _error = null;
+                              }),
+                      ),
+                      SizedBox(
+                        width: 28,
+                        child: Text(
+                          '$_greaseProbes',
+                          key: const ValueKey('region-grease-value'),
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('region-grease-inc'),
+                        icon: const Icon(LucideIcons.plus, size: 16),
+                        onPressed:
+                            _busy ||
+                                _greaseProbes >=
+                                    ExitRegionSettings.maxGreaseProbes
+                            ? null
+                            : () => setState(() {
+                                _greaseProbes++;
+                                _error = null;
+                              }),
+                      ),
+                    ],
+                  ),
+                ),
+                if (coverClient != null)
+                  Padding(
+                    padding: RowInsets.row,
+                    child: Column(
+                      key: const ValueKey('region-cover-row'),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(LucideIcons.fileCode, size: 18),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    s.get('region_cover_title'),
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodyLarge,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  HintText(
+                                    coverSubtitle,
+                                    key: const ValueKey('region-cover-summary'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              key: const ValueKey('region-cover-import'),
+                              onPressed: _busy || _coverBusy
+                                  ? null
+                                  : _importCover,
+                              icon: const Icon(LucideIcons.upload, size: 16),
+                              label: Text(s.get('region_cover_import')),
+                            ),
+                            if (_coverId != null)
+                              TextButton.icon(
+                                key: const ValueKey('region-cover-remove'),
+                                onPressed: _busy || _coverBusy
+                                    ? null
+                                    : _removeCover,
+                                icon: const Icon(LucideIcons.trash2, size: 16),
+                                label: Text(s.get('region_cover_remove')),
+                              ),
+                          ],
+                        ),
+                        if (_coverError != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            _coverError!,
+                            key: const ValueKey('region-cover-error'),
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

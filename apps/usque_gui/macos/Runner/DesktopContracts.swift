@@ -258,6 +258,12 @@ enum DesktopConfigurationFiles {
     read(url, limit: 16 * 1024 * 1024, tooLarge: "MRS_LIMIT", readFailed: "MRS_INVALID")
   }
 
+  static func readRegionCover(_ url: URL) -> (name: String, bytes: Data?, error: String?) {
+    read(
+      url, limit: 64 * 1024,
+      tooLarge: "REGION_COVER_TOO_LARGE", readFailed: "IMPORT_FILE_READ_FAILED")
+  }
+
   /// The file name the export save panel starts with. Only the two names the
   /// app suggests are taken: an upstream config.json, or the secret file of an
   /// Engine that cannot import one. Anything else falls back to config.json.

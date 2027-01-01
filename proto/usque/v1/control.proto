@@ -268,6 +268,14 @@ message GroupRoutingResponse {
   string metadata_json = 1;
 }
 
+// Carrier path for a WARP exit-region session after helper admission.
+enum RegionCarrierMode {
+  REGION_CARRIER_MODE_UNSPECIFIED = 0;
+  REGION_CARRIER_MODE_DIRECT_UDP = 1;
+  REGION_CARRIER_MODE_AUTO_H2_FALLBACK = 2;
+  REGION_CARRIER_MODE_H2_RELAY = 3;
+}
+
 // Smart sets a target country and omits both helpers. Manual sets exactly
 // one helper and leaves country empty. Observations are runtime-only.
 // References only. No imported credentials or transient network observations.
@@ -278,6 +286,13 @@ message ExitRegionSettings {
   ChainExitSettings custom = 4;
   bool direct = 5;
   bool strict = 6;
+  RegionCarrierMode carrier = 7;
+  // Proto3 default false keeps near-edge CfConnectionId anchoring enabled.
+  bool disable_near_edge_pin = 8;
+  // Optional direct-UDP pre-migration GREASE (0x1a2a3a4a) VN probes (0..=16).
+  uint32 grease_probes = 9;
+  // Opaque UUID of an imported app-scoped cover packet sequence; never a path.
+  string cover_id = 10;
 }
 
 message RoutingSettings {
@@ -401,6 +416,17 @@ message FirefoxRegionRequest {
 
 message FirefoxRegionResponse {
   string metadata_json = 1;
+}
+
+// Local-only cover packet sequence management for exit-region direct-UDP
+// pre-migration warm-up. Raw cover bytes never enter logs or diagnostics.
+message RegionCoverRequest {
+  string command_json = 1;
+  bytes file_bytes = 2;
+}
+
+message RegionCoverResponse {
+  string response_json = 1;
 }
 
 message ChainExitStatus {
@@ -695,6 +721,7 @@ message Capabilities {
   bool group_runtime = 76;
   bool group_preconnect = 77;
   bool firefox_ip_protection = 78;
+  bool exit_region_restricted_network = 79;
 }
 
 message FrontendStatus {
@@ -762,6 +789,7 @@ message RegionStatus {
   bool refreshing = 11;
   string stage = 12;
   bool dns_failed = 13;
+  bool via_h2_relay = 14;
 }
 
 // No destinations, DNS content, connection IDs, or credential material.
@@ -1687,6 +1715,7 @@ message ControlRequest {
     TunnelHostRequest tunnel_host = 62;
     GroupRoutingRequest group_routing = 63;
     FirefoxRegionRequest firefox_region = 64;
+    RegionCoverRequest region_cover = 65;
   }
 }
 
@@ -1756,6 +1785,7 @@ message ControlResponse {
     TunnelHostResponse tunnel_host = 35;
     GroupRoutingResponse group_routing = 36;
     FirefoxRegionResponse firefox_region = 37;
+    RegionCoverResponse region_cover = 38;
   }
 }
 

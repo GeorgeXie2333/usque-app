@@ -902,6 +902,14 @@ impl ControlService {
         identity
             .bind_exit_region(profile, &self.cache_dir, manual)
             .map_err(|e| ControlServiceError::Transport(e.into()))?;
+        if let Some(cover_id) = profile.active_region().and_then(|region| region.cover_id) {
+            let cover = usque_core::exit_region::cover::RegionCoverStore::new(&self.profile_dir)
+                .load(cover_id)
+                .map_err(|_| {
+                    ControlServiceError::configuration(usque_core::ConfigError::InvalidExitRegion)
+                })?;
+            identity.bind_region_cover(Some(std::sync::Arc::new(cover)));
+        }
         self.region_prefetch
             .attach(profile, &self.cache_dir, &identity);
         #[cfg(all(

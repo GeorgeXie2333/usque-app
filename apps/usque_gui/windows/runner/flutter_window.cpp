@@ -48,6 +48,14 @@ constexpr PickedFileLimits kConfigurationFileLimits = {
     kMaxConfigurationBytes, "IMPORT_CONFIG_TOO_LARGE", "IMPORT_FILE_READ_FAILED"};
 constexpr PickedFileLimits kMrsFileLimits = {
     16 * 1024 * 1024, "MRS_LIMIT", "MRS_INVALID"};
+constexpr PickedFileLimits kRegionCoverFileLimits = {
+    64 * 1024, "REGION_COVER_TOO_LARGE", "IMPORT_FILE_READ_FAILED"};
+
+enum class SinglePickKind {
+  kWarpConfig,
+  kMrsRuleSet,
+  kRegionCover,
+};
 
 // Reads one picked file. The reply holds the display name and either the bytes
 // or an error code; the directory is never returned.
@@ -146,7 +154,7 @@ std::optional<flutter::EncodableList> ReadChainConfigurations(
 // bytes (or an error code) is returned. `cancelled` is set when the dialog was
 // dismissed, which is not an error.
 std::optional<flutter::EncodableMap> ReadWarpConfiguration(
-    HWND owner, bool& cancelled, std::string& error, bool rules) {
+    HWND owner, bool& cancelled, std::string& error, SinglePickKind kind) {
   cancelled = false;
   error = "IMPORT_FILE_READ_FAILED";
   IFileOpenDialog* dialog = nullptr;
@@ -156,8 +164,15 @@ std::optional<flutter::EncodableMap> ReadWarpConfiguration(
     return std::nullopt;
   }
   const COMDLG_FILTERSPEC filters[] = {
-      {rules ? L"MRS, TXT, YAML" : L"JSON file (*.json)",
-       rules ? L"*.mrs;*.txt;*.yaml;*.yml" : L"*.json"},
+      {kind == SinglePickKind::kMrsRuleSet
+           ? L"MRS, TXT, YAML"
+           : (kind == SinglePickKind::kRegionCover
+                  ? L"Cover packet (*.hex;*.bin)"
+                  : L"JSON file (*.json)"),
+       kind == SinglePickKind::kMrsRuleSet
+           ? L"*.mrs;*.txt;*.yaml;*.yml"
+           : (kind == SinglePickKind::kRegionCover ? L"*.hex;*.bin"
+                                                   : L"*.json")},
       {L"All files", L"*.*"}};
   dialog->SetFileTypes(2, filters);
   DWORD options = 0;
@@ -170,8 +185,12 @@ std::optional<flutter::EncodableMap> ReadWarpConfiguration(
   if (SUCCEEDED(shown)) dialog->GetResult(&item);
   dialog->Release();
   if (item == nullptr) return std::nullopt;
-  flutter::EncodableMap file =
-      ReadPickedFile(item, rules ? kMrsFileLimits : kConfigurationFileLimits);
+  const PickedFileLimits& limits =
+      kind == SinglePickKind::kMrsRuleSet
+          ? kMrsFileLimits
+          : (kind == SinglePickKind::kRegionCover ? kRegionCoverFileLimits
+                                                  : kConfigurationFileLimits);
+  flutter::EncodableMap file = ReadPickedFile(item, limits);
   item->Release();
   return file;
 }
@@ -550,7 +569,8 @@ bool FlutterWindow::OnCreate() {
           return;
         }
         if (call.method_name() == "readWarpConfiguration" ||
-            call.method_name() == "readMrsRuleSet") {
+            call.method_name() == "readMrsRuleSet" ||
+            call.method_name() == "readRegionCoverFile") {
           if (file_picker_busy_) {
             result->Error("IMPORT_FILE_BUSY", "A file picker is already open.");
             return;
@@ -558,8 +578,13 @@ bool FlutterWindow::OnCreate() {
           file_picker_busy_ = true;
           bool cancelled = false;
           std::string error;
-          auto file = ReadWarpConfiguration(GetHandle(), cancelled, error,
-                                            call.method_name() == "readMrsRuleSet");
+          const SinglePickKind kind =
+              call.method_name() == "readMrsRuleSet"
+                  ? SinglePickKind::kMrsRuleSet
+                  : (call.method_name() == "readRegionCoverFile"
+                         ? SinglePickKind::kRegionCover
+                         : SinglePickKind::kWarpConfig);
+          auto file = ReadWarpConfiguration(GetHandle(), cancelled, error, kind);
           file_picker_busy_ = false;
           if (file) {
             flutter::EncodableValue value(std::move(*file));

@@ -165,6 +165,8 @@ impl Attempt<'_> {
             return Err(RegionError::HelperUnavailable.into());
         }
         let mut private = self.private_profile();
+        // Preset's SocketProtector authorizes UDP only; never allow H2 fallback here.
+        private.transport = TransportPolicy::Http3;
         private.ip_policy = IpPolicy::Ipv6Only;
         private.endpoint.selection = EndpointSelection::Custom;
         private.endpoint.preset_region = Some(region);
@@ -184,7 +186,7 @@ impl Attempt<'_> {
             }
             return Err(error);
         }
-        Ok(self.admit(dialed?))
+        Ok(self.admit(dialed?, false))
     }
 
     pub(super) async fn dial_via_preset(
@@ -206,7 +208,19 @@ impl Attempt<'_> {
         ))
         .await?;
         let helper = Helper::Tunnel(Box::new(temporary.internal_network()), None);
-        let result = Box::pin(self.dial_target(helper)).await;
+        let prewarm = self
+            .profile
+            .active_region()
+            .and_then(|s| self.prewarm_plan(s));
+        let dcid = self
+            .profile
+            .active_region()
+            .filter(|s| s.near_edge_pin)
+            .and_then(|_| temporary.monitor().cf_edge_metal())
+            .and_then(|edge| super::cf_cid::encode_cf_dcid(edge.colo_id, 0).ok());
+        let result =
+            Box::pin(self.dial_target(helper, super::relay::ReturnMode::Direct { dcid, prewarm }))
+                .await;
         temporary.shutdown().await;
         result
     }

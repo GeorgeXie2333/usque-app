@@ -2125,12 +2125,9 @@ fn regional_proton_binding_requires_the_selected_server_and_both_credentials() {
     choice.proton_server_id = prepared.proton_server_id.clone();
     let profile = usque_core::Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
-            strict: false,
             enabled: true,
-            country: String::new(),
-            node: None,
             custom: Some(choice),
-            direct: false,
+            ..Default::default()
         })),
         ..Default::default()
     };

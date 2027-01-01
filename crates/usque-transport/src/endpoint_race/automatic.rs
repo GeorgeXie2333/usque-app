@@ -96,6 +96,22 @@ where
     result
 }
 
+pub(crate) fn automatic_h3_endpoints(
+    profile: &Profile,
+    pool: EndpointPool,
+    protector: &dyn crate::socket::SocketProtector,
+) -> Vec<SocketAddr> {
+    let policy = AutomaticEndpointPolicy::for_profile(profile, pool);
+    h3_targets(policy, profile.ip_policy)
+        .into_iter()
+        .filter(|target| {
+            protector.endpoint_family_available(target.endpoint) != Some(false)
+                && !excludes_dns_server(profile, target.endpoint)
+        })
+        .map(|target| target.endpoint)
+        .collect()
+}
+
 fn targets(
     profile: &Profile,
     policy: AutomaticEndpointPolicy,
@@ -460,12 +476,9 @@ mod tests {
                 transport: usque_core::TransportPolicy::Http3,
                 ip_policy: IpPolicy::PreferIpv4,
                 exit_region: Some(Box::new(usque_core::exit_region::ExitRegionSettings {
-                    strict: false,
                     enabled: true,
                     country: "JP".into(),
-                    node: None,
-                    custom: None,
-                    direct: false,
+                    ..Default::default()
                 })),
                 ..Profile::default()
             },

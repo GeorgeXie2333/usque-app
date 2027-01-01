@@ -201,6 +201,47 @@ its literal IP address. For another program's local SOCKS5 server, use
 independent upstream. Usque rejects its own listening ports and adds no
 application bypass to fix a loop. A failed MASQUE attempt never switches to direct.
 
+### Restricted networks and optimization
+
+Expand **Restricted network & optimization** in **Proxy → WARP exit region** to
+adjust how the regional session behaves on networks that throttle, inspect, or
+block UDP:
+
+- **Connection carrier**:
+  - **Direct UDP** (default): The temporary setup underlay uses `Auto`
+    (HTTP/3 with automatic HTTP/2 TCP/443 fallback), and the admitted WARP
+    session migrates onto direct OS UDP after setup.
+  - **Auto HTTP/2 fallback**: Prefers direct UDP. If the setup underlay already
+    had to fall back to HTTP/2, or if direct-UDP migration fails, Usque
+    automatically switches to the 5-tuple-pinned HTTP/2-carried WARP path.
+  - **HTTP/2 relay**: Never binds or sends direct OS UDP. Usque establishes an
+    HTTP/2 CONNECT-IP underlay (MTU 1420), probes an internal `H2 → H3` UDP
+    socket to pin the exact Cloudflare edge `(colo_id, metal_number)` and keep
+    its 5-tuple open, completes the target QUIC handshake through the temporary
+    helper using that encoded `CfConnectionId`, shuts down the helper, and
+    returns the regional WARP session over that exact pinned socket (1350 B
+    outer UDP / 1280 B inner MTU). Built-in IPv6 presets are skipped in this
+    mode. The regional H3 tunnel owns the HTTP/2 underlay and fails closed
+    immediately if the underlay disconnects or reconnects. Home and the editor
+    show **Cloudflare WARP via HTTP/2** while this path is active.
+- **Near-edge routing acceleration** (enabled by default for direct UDP):
+  Passively reads the nearest Cloudflare `colo_id` from the setup underlay's
+  HTTP/3 SCID or HTTP/2 `cf-warp-metal` header and encodes a custom client
+  initial DCID (`metal_number = 0`) so direct UDP returns through your nearest
+  Cloudflare edge while preserving the chosen exit country. If rejected or
+  unsupported, Usque automatically retries with a standard random DCID.
+- **Pre-migration warm-up** (direct UDP only, off by default):
+  - **Pre-migration GREASE probes** (`0–16`): Sends 1200-byte RFC 9000 Long
+    Header packets with GREASE version `0x1a2a3a4a` on the bound direct UDP
+    4-tuple right before migration and drains Version Negotiation replies.
+  - **Pre-migration cover packet file** (`.hex` / `.bin`): Imports a bounded
+    packet replay sequence through the native file picker without storing host
+    paths in profiles. Files are validated (≤ 64 KiB, ≤ 64 packets, ≤ 1500 B per
+    packet, `repeat` 1–10, `quic_probes` 0–16, single delay ≤ 2 s, total replay
+    ≤ 5 s, UTF-8 or UTF-16LE `.hex`, or single-packet `.bin`), stored as opaque
+    UUID entries under the app data directory (`region-cover/`), never logged,
+    and removed when deleting the entry or clearing all app data.
+
 ### Scope and recovery
 
 - Each enabled VPN/TUN, SOCKS5 and HTTP entry uses the same WARP
@@ -368,6 +409,19 @@ Usque 断开该辅助节点，取消其余尝试并等待清理完成，随后�
 局域网设备请填写具体 IP。本机其他程序提供的 SOCKS5 请填写 `localhost` 和监听端口，并开启直连。
 该程序需有独立可用的上游。Usque 会拒绝指向自身监听端口的连接，也不会为此增加应用绕过规则。
 通过 MASQUE 连接失败时不会自动改成直连。
+
+### 受限网络与连接优化
+
+在**代理 → WARP 出口地区**中展开**受限网络与连接优化**，可针对限速、检测或封锁 UDP 的网络环境调整以下行为：
+
+- **连接承载方式**：
+  - **直连 UDP**（默认）：临时引导隧道使用 `Auto`（支持 UDP 受阻时自动回退至 HTTP/2 TCP/443），目标会话建立后迁移至直连系统 UDP。
+  - **自动回退 HTTP/2**：优先直连 UDP；若引导隧道在启动时即已回退到 HTTP/2，或直连 UDP 迁移失败，则自动切换至同 5 元组锚定的 HTTP/2 承载路径。
+  - **始终 HTTP/2 中继**：全程不绑定也不发送任何直连系统 UDP。Usque 先建立 HTTP/2 CONNECT-IP 底层隧道（MTU 1420），在其内部通过专用 `probe_udp` 探测 `H2 → H3` 获取精确的 Cloudflare `(colo_id, metal_number)` 并保持该 5 元组打开；经辅助节点使用对应的自定义 `CfConnectionId` 完成握手后关闭辅助节点，将目标会话直接切回同一个 `probe_udp`（外层 UDP 1350 B / 内层 MTU 1280 B，兼容 IPv4 与 IPv6）。此模式跳过需直连 UDP 的内置 IPv6 预设；目标 H3 会话独占托管 HTTP/2 底层，一旦底层断开或重连即立刻 fail-closed 重建。运行期间首页与设置页会显示**经 HTTP/2 连接 Cloudflare WARP**。
+- **就近边缘接入加速**（直连 UDP 默认开启）：从引导隧道的 HTTP/3 SCID 或 HTTP/2 `cf-warp-metal` 响应头零额外探测提取本机就近 `colo_id`，用 `metal_number = 0` 编码自定义初始 DCID，在保持目标国出口的前提下由就近 Cloudflare 边缘接入。遇不支持或握手失败时自动降级为标准随机 DCID 重试。
+- **迁移前预热**（仅适用于直连 UDP，默认关闭）：
+  - **迁移前 GREASE 探测**（`0–16`）：切换直连 UDP 前，在已绑定的目标 4 元组上发送 1200 字节 RFC 9000 长包头 GREASE 版本号 `0x1a2a3a4a` 探测包并排空版本协商回复。
+  - **迁移前掩护数据包**（`.hex` / `.bin`）：通过各平台原生文件选择器仅读入内存字节，不在配置中保存宿主机路径。文件经严格校验（≤ 64 KiB、≤ 64 个包、单包 ≤ 1500 B、`repeat` 1–10、`quic_probes` 0–16、单步间隔 ≤ 2 秒、总重放时长 ≤ 5 秒，支持 UTF-8 / UTF-16LE `.hex` 及单包 `.bin`），以不透明 UUID 存入应用私有目录（`region-cover/`），永不写入日志，并在移除或「清除所有数据」时一并销毁。
 
 ### 生效范围与恢复
 

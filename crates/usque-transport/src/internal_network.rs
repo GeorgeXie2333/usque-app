@@ -1209,10 +1209,17 @@ pub(crate) enum InternalUdp {
 }
 
 impl InternalUdp {
-    fn local_addr(&self) -> SocketAddr {
+    pub(crate) fn local_addr(&self) -> SocketAddr {
         match self {
             Self::Stack(udp) => udp.socket.local_addr(),
             Self::Direct(udp) => udp.local,
+        }
+    }
+
+    pub(crate) async fn drain_pending(&self) {
+        if let Self::Stack(udp) = self {
+            let mut rx = udp.received.lock().await;
+            while rx.try_recv().is_ok() {}
         }
     }
 

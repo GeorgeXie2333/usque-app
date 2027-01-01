@@ -31,6 +31,9 @@ fn main() {
         ".usque.v1.ProtonVpnResponse.sensitive_handoff",
         ".usque.v1.FirefoxRegionRequest.sensitive_input",
         ".usque.v1.FirefoxRegionResponse.metadata_json",
+        ".usque.v1.RegionCoverRequest.command_json",
+        ".usque.v1.RegionCoverRequest.file_bytes",
+        ".usque.v1.RegionCoverResponse.response_json",
         // Application identities and receipts belong only on the local wire.
         ".usque.v1.PerAppProxySettings.included_apps",
         ".usque.v1.PerAppProxySettings.excluded_apps",
@@ -75,6 +78,8 @@ fn main() {
         ".usque.v1.ProtonVpnResponse",
         ".usque.v1.FirefoxRegionRequest",
         ".usque.v1.FirefoxRegionResponse",
+        ".usque.v1.RegionCoverRequest",
+        ".usque.v1.RegionCoverResponse",
         ".usque.v1.PerAppProxySettings",
         ".usque.v1.InstalledAppEntry",
         ".usque.v1.InstalledAppsResponse",

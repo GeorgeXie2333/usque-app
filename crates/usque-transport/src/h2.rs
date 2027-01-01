@@ -722,6 +722,14 @@ pub(crate) async fn connect_h2_with_cancellation(
             return Err(TransportError::ConnectRejected(response.status()));
         }
         if let Some(attempt) = attempt {
+            if let Some(edge) = response
+                .headers()
+                .get("cf-warp-metal")
+                .and_then(|v| v.to_str().ok())
+                .and_then(crate::exit_region::cf_cid::parse_cf_warp_metal_header)
+            {
+                attempt.record_cf_edge_metal(edge);
+            }
             attempt.record(
                 ConnectionEventType::MasqueAccepted,
                 TransportStage::MasqueConnect,

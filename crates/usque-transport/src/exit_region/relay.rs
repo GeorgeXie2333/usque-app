@@ -35,12 +35,22 @@ impl Helper {
     }
 }
 
+pub(crate) enum ReturnMode {
+    Direct {
+        dcid: Option<[u8; 20]>,
+        prewarm: Option<super::prewarm::PrewarmPlan>,
+    },
+    H2Relay(Arc<super::cf_cid::H2ReturnAnchor>),
+}
+
 /// Shared by endpoint candidates of one helper. The observation must go
-/// through this helper before any of its accepted paths switch to local UDP.
+/// through this helper before any of its accepted paths switch to local UDP
+/// or to the pinned H2-return socket.
 pub(crate) struct Setup {
     helper: Helper,
     pub(super) gate: Option<Arc<GateHandshake>>,
     observation: Option<Arc<ManualObservation>>,
+    return_mode: ReturnMode,
 }
 
 /// All staggered WARP endpoint dials on one Smart helper share a
@@ -85,11 +95,26 @@ struct ManualObservation {
 }
 
 impl Setup {
-    pub(super) fn new(helper: Helper, manual: bool) -> Self {
+    pub(super) fn new(helper: Helper, manual: bool, return_mode: ReturnMode) -> Self {
         Self {
             helper,
             gate: None,
             observation: manual.then(Arc::default),
+            return_mode,
+        }
+    }
+
+    pub(crate) fn custom_dcid(&self) -> Option<[u8; 20]> {
+        match &self.return_mode {
+            ReturnMode::Direct { dcid, .. } => *dcid,
+            ReturnMode::H2Relay(anchor) => Some(anchor.dcid),
+        }
+    }
+
+    pub(crate) fn h2_return_anchor(&self) -> Option<&Arc<super::cf_cid::H2ReturnAnchor>> {
+        match &self.return_mode {
+            ReturnMode::H2Relay(anchor) => Some(anchor),
+            ReturnMode::Direct { .. } => None,
         }
     }
 
@@ -136,6 +161,11 @@ impl Setup {
     }
 
     pub(crate) fn permits(&self, peer: SocketAddr) -> bool {
+        if let ReturnMode::H2Relay(anchor) = &self.return_mode
+            && peer != anchor.endpoint
+        {
+            return false;
+        }
         if let Helper::Firefox(candidate) = &self.helper {
             return candidate.permits(peer) && !candidate.is_taken();
         }
@@ -209,6 +239,14 @@ impl Setup {
                 gate: self.gate.clone(),
                 channel: RwLock::new(Some(channel)),
                 observation: self.observation.clone(),
+                return_anchor: match &self.return_mode {
+                    ReturnMode::H2Relay(anchor) => Some(Arc::clone(anchor)),
+                    ReturnMode::Direct { .. } => None,
+                },
+                prewarm: match &self.return_mode {
+                    ReturnMode::Direct { prewarm, .. } => prewarm.clone(),
+                    ReturnMode::H2Relay(_) => None,
+                },
                 switching: CancellationToken::new(),
                 switched: CancellationToken::new(),
             })))
@@ -235,12 +273,14 @@ impl Setup {
 enum Channel {
     Udp(InternalUdp, Option<Mutex<TcpStream>>),
     ConnectUdp(Box<firefox::ConnectUdp>),
+    ReturnUdp(Arc<InternalUdp>),
 }
 
 impl Channel {
     async fn send(&self, peer: SocketAddr, payload: &[u8]) -> Result<(), DialError> {
         let (udp, control) = match self {
             Self::ConnectUdp(stream) => return stream.send(payload).await,
+            Self::ReturnUdp(udp) => return udp.send_owned(Bytes::copy_from_slice(payload)).await,
             Self::Udp(udp, control) => (udp, control),
         };
         let packet = if control.is_some() {
@@ -259,6 +299,7 @@ impl Channel {
     async fn receive(&self, peer: SocketAddr) -> Result<Bytes, DialError> {
         let (udp, control) = match self {
             Self::ConnectUdp(stream) => return stream.receive().await,
+            Self::ReturnUdp(udp) => return udp.recv().await,
             Self::Udp(udp, None) => return udp.recv().await,
             Self::Udp(udp, Some(control)) => (udp, control),
         };
@@ -283,6 +324,8 @@ pub(crate) struct Relay {
     gate: Option<Arc<GateHandshake>>,
     channel: RwLock<Option<Channel>>,
     observation: Option<Arc<ManualObservation>>,
+    return_anchor: Option<Arc<super::cf_cid::H2ReturnAnchor>>,
+    prewarm: Option<super::prewarm::PrewarmPlan>,
     switching: CancellationToken,
     switched: CancellationToken,
 }
@@ -298,6 +341,10 @@ impl Relay {
         self.single_pass
     }
 
+    pub(crate) fn is_h2_relay(&self) -> bool {
+        self.return_anchor.is_some()
+    }
+
     pub(crate) fn switched(&self) -> bool {
         self.switched.is_cancelled()
     }
@@ -306,6 +353,7 @@ impl Relay {
     /// authenticated CONNECT-IP response permits rebinding this path.
     pub(crate) async fn switch_to_local(
         &self,
+        prewarm_socket: Option<&tokio::net::UdpSocket>,
         cancel: &CancellationToken,
     ) -> Result<(), TransportError> {
         if let Some(check) = &self.observation {
@@ -324,8 +372,20 @@ impl Relay {
         match guard.take() {
             Some(Channel::Udp(mut udp, _control)) => udp.shutdown().await,
             Some(Channel::ConnectUdp(stream)) => stream.close().await,
-            None => {}
+            Some(Channel::ReturnUdp(_)) | None => {}
         }
+        if let Some(anchor) = &self.return_anchor {
+            anchor.udp.drain_pending().await;
+            *guard = Some(Channel::ReturnUdp(Arc::clone(&anchor.udp)));
+        } else if let (Some(socket), Some(plan)) = (prewarm_socket, &self.prewarm)
+            && !plan.is_empty()
+        {
+            super::prewarm::execute_prewarm(socket, self.peer, plan, cancel).await;
+            if cancel.is_cancelled() {
+                return Err(TransportError::TunnelClosed);
+            }
+        }
+        drop(guard);
         self.switched.cancel();
         Ok(())
     }
@@ -347,65 +407,104 @@ impl Relay {
         if peer != self.peer {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if self.switched.is_cancelled() {
-            return Ok(false);
-        }
-        {
-            let channel = self.channel.read().await;
-            let Some(channel) = channel.as_ref() else {
+        loop {
+            let switched = self.switched.is_cancelled();
+            if switched && !self.is_h2_relay() {
                 return Ok(false);
-            };
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
-                _ = self.switching.cancelled() => {},
-                result = channel.send(peer, payload) => {
-                    result.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-                    if let Some(gate) = &self.gate { gate.sent.cancel(); }
-                    return Ok(true);
-                },
+            }
+            {
+                let channel = self.channel.read().await;
+                let Some(channel) = channel.as_ref() else {
+                    return if self.is_h2_relay() {
+                        Err(io::ErrorKind::BrokenPipe.into())
+                    } else {
+                        Ok(false)
+                    };
+                };
+                if switched {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                        result = channel.send(peer, payload) => {
+                            result.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                            return Ok(true);
+                        }
+                    }
+                }
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                    _ = self.switching.cancelled() => {},
+                    result = channel.send(peer, payload) => {
+                        result.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                        if let Some(gate) = &self.gate { gate.sent.cancel(); }
+                        return Ok(true);
+                    },
+                }
+            }
+            self.wait_for_switch(cancel).await?;
+            if !self.is_h2_relay() {
+                return Ok(false);
             }
         }
-        self.wait_for_switch(cancel).await?;
-        Ok(false)
     }
 
     pub(crate) async fn receive(&self, cancel: &CancellationToken) -> io::Result<Option<Bytes>> {
-        if self.switched.is_cancelled() {
-            return Ok(None);
-        }
-        let mut channel_closed = false;
-        {
-            let channel = self.channel.read().await;
-            let Some(channel) = channel.as_ref() else {
+        loop {
+            let switched = self.switched.is_cancelled();
+            if switched && !self.is_h2_relay() {
                 return Ok(None);
-            };
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
-                _ = self.switching.cancelled() => {},
-                result = channel.receive(self.peer) => match result {
-                    Ok(data) => return Ok(Some(data)),
-                    Err(_) if self.switching.is_cancelled() || self.switched.is_cancelled() => {}
-                    Err(_) => channel_closed = true,
-                },
             }
-        }
-        if channel_closed {
-            // If CONNECT-IP 200 OK was the final packet before the relay closed
-            // its stream, give run_h3_actor a brief moment to invoke switch_to_local
-            // before surfacing BrokenPipe to the PathSocket receiver task.
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
-                _ = self.switching.cancelled() => {}
-                _ = tokio::time::sleep(Duration::from_millis(200)) => {
-                    return Err(io::ErrorKind::BrokenPipe.into());
+            let mut channel_closed = false;
+            {
+                let channel = self.channel.read().await;
+                let Some(channel) = channel.as_ref() else {
+                    return if self.is_h2_relay() {
+                        Err(io::ErrorKind::BrokenPipe.into())
+                    } else {
+                        Ok(None)
+                    };
+                };
+                if switched {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                        result = channel.receive(self.peer) => {
+                            return result
+                                .map(Some)
+                                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe));
+                        }
+                    }
+                }
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                    _ = self.switching.cancelled() => {},
+                    result = channel.receive(self.peer) => match result {
+                        Ok(data) => return Ok(Some(data)),
+                        Err(_) if self.switching.is_cancelled() || self.switched.is_cancelled() => {}
+                        Err(_) => channel_closed = true,
+                    },
                 }
             }
+            if channel_closed {
+                // If CONNECT-IP 200 OK was the final packet before the relay closed
+                // its stream, give run_h3_actor a brief moment to invoke switch_to_local
+                // before surfacing BrokenPipe to the PathSocket receiver task.
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                    _ = self.switching.cancelled() => {}
+                    _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                        return Err(io::ErrorKind::BrokenPipe.into());
+                    }
+                }
+            }
+            self.wait_for_switch(cancel).await?;
+            if !self.is_h2_relay() {
+                return Ok(None);
+            }
         }
-        self.wait_for_switch(cancel).await?;
-        Ok(None)
     }
 }
 

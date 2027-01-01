@@ -2607,6 +2607,7 @@ class EngineCapabilities {
     this.groupRuntime = false,
     this.groupPreconnect = false,
     this.firefoxIpProtection = false,
+    this.exitRegionRestrictedNetwork = false,
     this.liveAdsRules = false,
     this.automaticEndpoints = false,
     this.endpointPresets = false,
@@ -2673,6 +2674,7 @@ class EngineCapabilities {
     groupRuntime: map['group_runtime'] == true,
     groupPreconnect: map['group_preconnect'] == true,
     firefoxIpProtection: map['firefox_ip_protection'] == true,
+    exitRegionRestrictedNetwork: map['exit_region_restricted_network'] == true,
     liveAdsRules: map['live_ads_rules'] == true,
     automaticEndpoints: map['automatic_endpoints'] == true,
     endpointPresets: map['endpoint_presets'] == true,
@@ -2742,7 +2744,11 @@ class EngineCapabilities {
   final bool systemProxy;
   final bool customBypass;
   final bool routingRules;
-  final bool groupRouting, groupRuntime, groupPreconnect, firefoxIpProtection;
+  final bool groupRouting,
+      groupRuntime,
+      groupPreconnect,
+      firefoxIpProtection,
+      exitRegionRestrictedNetwork;
   final bool liveAdsRules;
   final bool automaticEndpoints;
   final bool endpointPresets;
@@ -2845,6 +2851,7 @@ class EngineCapabilities {
           groupRuntime == other.groupRuntime &&
           groupPreconnect == other.groupPreconnect &&
           firefoxIpProtection == other.firefoxIpProtection &&
+          exitRegionRestrictedNetwork == other.exitRegionRestrictedNetwork &&
           liveAdsRules == other.liveAdsRules &&
           automaticEndpoints == other.automaticEndpoints &&
           endpointPresets == other.endpointPresets &&
@@ -2918,6 +2925,7 @@ class EngineCapabilities {
         groupRuntime,
         groupPreconnect,
         firefoxIpProtection,
+        exitRegionRestrictedNetwork,
       ),
       liveAdsRules,
       automaticEndpoints,

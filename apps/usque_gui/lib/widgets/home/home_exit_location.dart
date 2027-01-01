@@ -139,6 +139,8 @@ class ExitLocationView {
             ? s.get('region_dns_failed')
             : region?.systemDns == 'failed'
             ? "Android · ${s.get('region_dns_failed')}"
+            : region?.viaH2Relay == true
+            ? s.get('region_h2_warp')
             : s.get('region_direct_warp'),
       );
     }

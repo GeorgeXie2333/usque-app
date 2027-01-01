@@ -64,7 +64,7 @@ struct PathIoLease {
     // Field order is intentional: the socket closes before its authorization
     // lease is released, including when an aborted receiver owns the last Arc.
     io: UdpBatchIo,
-    _egress_lease: DirectEgressLease,
+    _egress_lease: Option<DirectEgressLease>,
 }
 
 struct ReceiverRunningGuard(Arc<AtomicBool>);
@@ -101,6 +101,39 @@ impl PathSocket {
         &self,
     ) -> Option<crate::udp_io::receive_observation::ReceiveSource> {
         self.io().receive_source()
+    }
+
+    pub(crate) fn direct_udp_socket(&self) -> Option<&tokio::net::UdpSocket> {
+        self.io().direct_socket()
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a relay-only path binds identity, generation, relay I/O, and role without an OS UDP socket"
+    )]
+    pub(crate) fn spawn_relay_only(
+        path_id: PathId,
+        local_addr: SocketAddr,
+        peer_addr: SocketAddr,
+        network_generation: u64,
+        role: PathSocketRole,
+        quality: NetworkQualityTelemetry,
+        receive_pool: UdpReceivePool,
+        relay: Arc<crate::exit_region::Relay>,
+    ) -> Self {
+        let io = UdpBatchIo::relay_only(local_addr, relay, quality, receive_pool);
+        let io_lease = Arc::new(PathIoLease {
+            io,
+            _egress_lease: None,
+        });
+        Self::finish_spawn(
+            path_id,
+            local_addr,
+            peer_addr,
+            network_generation,
+            role,
+            io_lease,
+        )
     }
 
     #[expect(
@@ -161,8 +194,26 @@ impl PathSocket {
         let io = io.with_standby(egress_lease.standby_writes());
         let io_lease = Arc::new(PathIoLease {
             io,
-            _egress_lease: egress_lease,
+            _egress_lease: Some(egress_lease),
         });
+        Ok(Self::finish_spawn(
+            path_id,
+            local_addr,
+            peer_addr,
+            network_generation,
+            role,
+            io_lease,
+        ))
+    }
+
+    fn finish_spawn(
+        path_id: PathId,
+        local_addr: SocketAddr,
+        peer_addr: SocketAddr,
+        network_generation: u64,
+        role: PathSocketRole,
+        io_lease: Arc<PathIoLease>,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel(PATH_RECEIVE_CHANNEL_CAPACITY);
         let receiver_cancel = CancellationToken::new();
         let task_cancel = receiver_cancel.clone();
@@ -191,7 +242,7 @@ impl PathSocket {
                 }
             }
         });
-        Ok(Self {
+        Self {
             path_id,
             local_addr,
             peer_addr,
@@ -202,7 +253,7 @@ impl PathSocket {
             receiver_cancel,
             receiver_task: Some(receiver_task),
             receiver_running,
-        })
+        }
     }
 
     fn io(&self) -> &UdpBatchIo {
@@ -379,7 +430,9 @@ impl PathSocketSet {
                 !path.receiver_cancel.is_cancelled()
                     && path.receiver_running.load(Ordering::Acquire)
                     && path.io_lease.as_ref().is_some_and(|lease| {
-                        lease._egress_lease.generation() == Some(path.network_generation)
+                        lease._egress_lease.as_ref().is_some_and(|egress| {
+                            egress.generation() == Some(path.network_generation)
+                        })
                     })
             })
     }

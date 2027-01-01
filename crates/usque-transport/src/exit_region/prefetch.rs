@@ -167,12 +167,9 @@ mod tests {
     async fn only_the_matching_smart_intent_can_claim_a_live_hint_once() {
         let profile = Profile {
             exit_region: Some(Box::new(ExitRegionSettings {
-                strict: false,
                 enabled: true,
                 country: "JP".into(),
-                direct: false,
-                node: None,
-                custom: None,
+                ..Default::default()
             })),
             ..Default::default()
         };

@@ -35,6 +35,89 @@ abstract interface class InitialIdentityClient {
 /// The largest `config.json` any layer accepts. A real file is about 1.5 KiB.
 const identityConfigurationMaxBytes = 32 * 1024;
 
+/// The largest exit-region cover file (`.hex` or `.bin`) any layer accepts.
+const regionCoverMaxBytes = 64 * 1024;
+
+/// A single cover file read through the platform picker. Never carries a path.
+class RegionCoverFile {
+  RegionCoverFile({required this.name, required Uint8List bytes})
+    : errorCode = null {
+    _bytes = bytes;
+  }
+
+  RegionCoverFile.failed({required this.name, required String this.errorCode});
+
+  final String name;
+  final String? errorCode;
+  Uint8List? _bytes;
+
+  bool get isUsable => errorCode == null && _bytes != null;
+
+  Uint8List get bytes =>
+      _bytes ?? (throw StateError('The cover file was discarded.'));
+
+  void wipe() {
+    final bytes = _bytes;
+    if (bytes != null) bytes.fillRange(0, bytes.length, 0);
+    _bytes = null;
+  }
+}
+
+/// Optional capability for managing app-scoped exit-region cover sequences.
+abstract interface class RegionCoverClient {
+  Future<RegionCoverFile?> pickRegionCoverFile();
+  Future<List<RegionCoverMetadata>> listRegionCovers();
+  Future<RegionCoverMetadata> importRegionCover(RegionCoverFile file);
+  Future<bool> deleteRegionCover(String coverId);
+}
+
+Future<RegionCoverFile?> pickRegionCoverFileFromPlatform() async {
+  const channel = MethodChannel('io.github.georgexie2333.usque/engine');
+  Map<Object?, Object?>? picked;
+  try {
+    picked = await channel.invokeMapMethod<Object?, Object?>(
+      'readRegionCoverFile',
+    );
+  } on MissingPluginException {
+    throw const EngineException(
+      'IMPORT_FILE_UNAVAILABLE',
+      'File picker unavailable.',
+    );
+  } on PlatformException catch (error) {
+    final code = switch (error.code) {
+      'IMPORT_FILE_UNAVAILABLE' || 'IMPORT_FILE_BUSY' => error.code,
+      _ => 'IMPORT_FILE_READ_FAILED',
+    };
+    throw EngineException(code, 'The cover file could not be read.');
+  }
+  if (picked == null) return null;
+  final name = _displayName(picked['name']);
+  final error = picked['error'];
+  if (error is String) {
+    return RegionCoverFile.failed(
+      name: name,
+      errorCode: switch (error) {
+        'REGION_COVER_TOO_LARGE' => error,
+        _ => 'IMPORT_FILE_READ_FAILED',
+      },
+    );
+  }
+  final bytes = picked['bytes'];
+  if (bytes is! Uint8List || bytes.isEmpty) {
+    return RegionCoverFile.failed(name: name, errorCode: 'REGION_COVER_EMPTY');
+  }
+  if (bytes.length > regionCoverMaxBytes) {
+    _wipeIfMutable(bytes);
+    return RegionCoverFile.failed(
+      name: name,
+      errorCode: 'REGION_COVER_TOO_LARGE',
+    );
+  }
+  final owned = Uint8List.fromList(bytes);
+  _wipeIfMutable(bytes);
+  return RegionCoverFile(name: name, bytes: owned);
+}
+
 /// A `config.json` the platform picker read once. It carries the account's
 /// secrets, so it lives in memory only until it is submitted or discarded; it
 /// never holds a path or URI. The Engine does all parsing: this side only
@@ -690,7 +773,8 @@ class MethodChannelEngineClient
         OnboardingPermissionsClient,
         ControlOperationClient,
         AdsRulesClient,
-        FirefoxRegionAuthClient {
+        FirefoxRegionAuthClient,
+        RegionCoverClient {
   late final FirefoxRegionController _firefox = FirefoxRegionController(
     sendCommand: (command, sensitiveInput) async {
       final raw = await _invoke<String>('firefoxRegion', {
@@ -734,6 +818,78 @@ class MethodChannelEngineClient
   @override
   Future<void> removeFirefoxPool(String profileId) =>
       _firefox.removePool(profileId);
+
+  Future<Map<String, Object?>> _regionCoverCommand(
+    Map<String, Object?> command, {
+    Uint8List? fileBytes,
+  }) async {
+    final raw = await _invoke<String>('regionCover', {
+      'command_json': jsonEncode(command),
+      'file_bytes': fileBytes ?? Uint8List(0),
+    });
+    if (raw == null || raw.isEmpty) {
+      throw const EngineException(
+        'REGION_COVER_STORAGE_FAILED',
+        'Cover storage unavailable.',
+      );
+    }
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) {
+      throw const EngineException(
+        'REGION_COVER_STORAGE_FAILED',
+        'Invalid cover response.',
+      );
+    }
+    final map = Map<String, Object?>.from(decoded);
+    final error = map['error'];
+    if (error is String && error.isNotEmpty) {
+      throw EngineException(error, 'Cover command failed.');
+    }
+    return map;
+  }
+
+  @override
+  Future<RegionCoverFile?> pickRegionCoverFile() =>
+      pickRegionCoverFileFromPlatform();
+
+  @override
+  Future<List<RegionCoverMetadata>> listRegionCovers() async {
+    final map = await _regionCoverCommand({'action': 'list'});
+    final raw = map['covers'];
+    if (raw is! List) return const <RegionCoverMetadata>[];
+    return [
+      for (final item in raw)
+        if (item is Map) RegionCoverMetadata.fromMap(item),
+    ];
+  }
+
+  @override
+  Future<RegionCoverMetadata> importRegionCover(RegionCoverFile file) async {
+    if (!file.isUsable) {
+      throw EngineException(
+        file.errorCode ?? 'IMPORT_FILE_READ_FAILED',
+        'The cover file could not be imported.',
+      );
+    }
+    final map = await _regionCoverCommand({
+      'action': 'import',
+      'name': file.name,
+    }, fileBytes: file.bytes);
+    final cover = map['cover'];
+    if (cover is! Map) {
+      throw const EngineException(
+        'REGION_COVER_STORAGE_FAILED',
+        'Missing imported cover metadata.',
+      );
+    }
+    return RegionCoverMetadata.fromMap(cover);
+  }
+
+  @override
+  Future<bool> deleteRegionCover(String coverId) async {
+    final map = await _regionCoverCommand({'action': 'delete', 'id': coverId});
+    return map['deleted'] == true;
+  }
 
   @override
   Future<void> refreshFirefoxPool(String profileId) =>

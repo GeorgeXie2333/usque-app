@@ -192,12 +192,9 @@ impl Exit {
             Self::Home => {}
             Self::Country { country } => {
                 p.exit_region = Some(Box::new(ExitRegionSettings {
-                    strict: false,
                     enabled: true,
                     country: country.clone(),
-                    node: None,
-                    custom: None,
-                    direct: false,
+                    ..Default::default()
                 }));
             }
             Self::Chain { chain } => p.chain_exit = Some((**chain).clone()),

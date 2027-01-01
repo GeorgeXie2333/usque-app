@@ -195,6 +195,12 @@ class ControlCodec {
       if (region.custom case final helper?) {
         payload.message(4, _encodeChain(helper));
       }
+      if (region.carrier != RegionCarrierMode.directUdp) {
+        payload.enumeration(7, region.carrier.protoValue);
+      }
+      if (!region.nearEdgePin) payload.boolean(8, true);
+      if (region.greaseProbes > 0) payload.unsigned(9, region.greaseProbes);
+      if (region.coverId case final coverId?) payload.string(10, coverId);
       writer.message(30, payload.takeBytes());
     }
 
@@ -252,6 +258,7 @@ class ControlCodec {
       Map<String, Object?>? tunnelHost;
       Map<String, Object?>? groupRouting;
       Map<String, Object?>? firefoxRegion;
+      Map<String, Object?>? regionCover;
       ProtonVpnResult? protonVpn;
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
@@ -262,9 +269,9 @@ class ControlCodec {
       var emptyAck = false;
       while (!reader.isDone) {
         final field = reader.field();
-        // ControlResponse.oneof uses consecutive fields through firefox_region.
+        // ControlResponse.oneof uses consecutive fields through region_cover.
         // Only a reset needs to reject an unknown future payload as well.
-        if (field.number >= 10 && (requireEmptyAck || field.number <= 37)) {
+        if (field.number >= 10 && (requireEmptyAck || field.number <= 38)) {
           payloadCount++;
         }
         if (requireEmptyAck && field.number == 1 && requestId != null) {
@@ -327,6 +334,8 @@ class ControlCodec {
             groupRouting = _decodeChainJson(reader.message(field));
           case 37:
             firefoxRegion = _decodeChainJson(reader.message(field));
+          case 38:
+            regionCover = _decodeChainJson(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -381,6 +390,7 @@ class ControlCodec {
         tunnelHost: tunnelHost,
         groupRouting: groupRouting,
         firefoxRegion: firefoxRegion,
+        regionCover: regionCover,
         protonVpn: protonVpn,
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
@@ -554,6 +564,7 @@ class ControlResponse {
     this.tunnelHost,
     this.groupRouting,
     this.firefoxRegion,
+    this.regionCover,
     this.protonVpn,
     this.initialIdentityState,
     this.sensitiveClipboard,
@@ -580,6 +591,7 @@ class ControlResponse {
   final Map<String, Object?>? tunnelHost;
   final Map<String, Object?>? groupRouting;
   final Map<String, Object?>? firefoxRegion;
+  final Map<String, Object?>? regionCover;
   final ProtonVpnResult? protonVpn;
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;
@@ -1403,7 +1415,7 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
         meshInbound = reader.varint(field) != 0;
       case 30:
         exitRegion = ExitRegionSettings.fromMap(
-          _decodeVpnGate(reader.message(field), 'exit_region'),
+          _decodeExitRegion(reader.message(field)),
         );
       case 27:
         masqueConnections = reader.varint(field);
@@ -2289,6 +2301,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var groupRuntime = false;
   var groupPreconnect = false;
   var firefoxIpProtection = false;
+  var exitRegionRestrictedNetwork = false;
   var liveAdsRules = false;
   var automaticEndpoints = false;
   var endpointPresets = false;
@@ -2386,6 +2399,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         groupPreconnect = reader.varint(field) != 0;
       case 78:
         firefoxIpProtection = reader.varint(field) != 0;
+      case 79:
+        exitRegionRestrictedNetwork = reader.varint(field) != 0;
       case 47:
         liveAdsRules = reader.varint(field) != 0;
       case 48:
@@ -2505,6 +2520,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     groupRuntime: groupRuntime,
     groupPreconnect: groupPreconnect,
     firefoxIpProtection: firefoxIpProtection,
+    exitRegionRestrictedNetwork: exitRegionRestrictedNetwork,
     liveAdsRules: liveAdsRules,
     automaticEndpoints: automaticEndpoints,
     endpointPresets: endpointPresets,
@@ -3481,11 +3497,48 @@ Map<String, Object?> _decodeRegion(_ProtoReader reader) {
         region['stage'] = reader.string(field);
       case 13:
         region['dns_failed'] = reader.varint(field) != 0;
+      case 14:
+        region['via_h2_relay'] = reader.varint(field) != 0;
       default:
         reader.skip(field);
     }
   }
   return region..['sources'] = sources;
+}
+
+Map<String, Object?> _decodeExitRegion(_ProtoReader reader) {
+  final map = <String, Object?>{};
+  while (!reader.isDone) {
+    final field = reader.field();
+    switch (field.number) {
+      case 1:
+        map['enabled'] = reader.varint(field) != 0;
+      case 2:
+        map['country'] = reader.string(field);
+      case 3:
+        map['node'] = _decodeVpnGate(reader.message(field), 'settings');
+      case 4:
+        map['custom'] = _decodeVpnGate(reader.message(field), 'chain_settings');
+      case 5:
+        map['direct'] = reader.varint(field) != 0;
+      case 6:
+        map['strict'] = reader.varint(field) != 0;
+      case 7:
+        map['carrier'] = RegionCarrierMode.fromProto(
+          reader.varint(field),
+        ).wireValue;
+      case 8:
+        map['near_edge_pin'] = reader.varint(field) == 0;
+      case 9:
+        map['grease_probes'] = reader.varint(field);
+      case 10:
+        final coverId = reader.string(field);
+        if (coverId.isNotEmpty) map['cover_id'] = coverId;
+      default:
+        reader.skip(field);
+    }
+  }
+  return map;
 }
 
 EngineSnapshot _decodeSnapshot(_ProtoReader reader) {

@@ -57,6 +57,7 @@ pub(crate) fn scripted_tunnel_with_generation(
     (
         H3Tunnel {
             relay: None,
+            owned_underlay_tx: None,
             send: H3SendHalf {
                 sender: Some(outgoing_tx),
             },
@@ -126,6 +127,7 @@ pub(crate) fn tunnel_with_closed_channel(
     });
     H3Tunnel {
         relay: None,
+        owned_underlay_tx: None,
         send: H3SendHalf {
             sender: Some(outgoing_tx),
         },
@@ -466,6 +468,7 @@ async fn full_actor_wakes_immediately_on_returned_receive_capacity() {
         PmtuPathKey::new(client_address, peer_address),
         None,
         None,
+        oneshot::channel().1,
         CancellationToken::new(),
     )));
     let (commands_tx, commands_rx) = mpsc::channel(1);

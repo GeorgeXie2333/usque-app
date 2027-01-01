@@ -113,9 +113,18 @@ const CID_GENERATION_ATTEMPT_LIMIT: usize = 6;
 
 type H3QuicConnection = quiche::Connection<H3BufferFactory>;
 
+/// An owned H2 underlay whose lifecycle is fail-closed bound to an H2-relayed
+/// exit-region H3 tunnel.
+pub(crate) struct OwnedUnderlay {
+    pub(crate) runtime: Box<crate::MasqueRuntime>,
+    pub(crate) initial_reconnect_count: u32,
+    pub(crate) health: watch::Receiver<crate::netstack::RuntimeHealth>,
+}
+
 /// An established Cloudflare CONNECT-IP stream over HTTP/3 and QUIC.
 pub struct H3Tunnel {
     relay: Option<Arc<crate::exit_region::Relay>>,
+    owned_underlay_tx: Option<oneshot::Sender<OwnedUnderlay>>,
     send: H3SendHalf,
     receive: H3ReceiveHalf,
     driver: H3Driver,
@@ -128,6 +137,24 @@ pub struct H3Tunnel {
 impl H3Tunnel {
     pub(crate) fn driver_cancellation(&self) -> CancellationToken {
         self.driver.cancellation.clone()
+    }
+
+    pub(crate) fn attach_owned_underlay(&mut self, runtime: Box<crate::MasqueRuntime>) {
+        let initial_reconnect_count = runtime.health().reconnect_count();
+        let health = runtime.monitor().subscribe_health();
+        if let Some(tx) = self.owned_underlay_tx.take() {
+            let _ = tx.send(OwnedUnderlay {
+                runtime,
+                initial_reconnect_count,
+                health,
+            });
+        }
+    }
+
+    pub(crate) fn via_h2_relay(&self) -> bool {
+        self.relay
+            .as_ref()
+            .is_some_and(|relay| relay.is_h2_relay() && relay.switched())
     }
 
     /// A strict regional check borrows this exact H3 carrier before its
@@ -592,17 +619,41 @@ async fn connect_h3_application(
     cancellation: CancellationToken,
 ) -> Result<H3Tunnel, TransportError> {
     let H3ConnectSettings {
-        inner_mtu: profile_inner_mtu,
+        inner_mtu: mut profile_inner_mtu,
         congestion_control,
     } = settings;
-    let prepared = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => return Err(TransportError::TunnelClosed),
-        result = prepare_initial_udp_socket(endpoint, protector.as_ref()) => result.map_err(SocketPrepareError::into_transport_error)?,
+    let region_setup = match identity.region.as_deref() {
+        Some(crate::exit_region::RegionRoute::Relay(setup)) if l4.is_none() => Some(setup),
+        Some(_) => return Err(crate::exit_region::RegionError::MissingHelper.into()),
+        None => None,
     };
-    let local_address = prepared.local_addr;
-    let initial_generation = prepared.network_generation;
-    let migration_generation = protector.network_generation().map(|_| initial_generation);
+    let h2_return_anchor = region_setup.and_then(|setup| setup.h2_return_anchor());
+    let custom_dcid = region_setup.and_then(|setup| setup.custom_dcid());
+    let is_h2_relay = h2_return_anchor.is_some();
+
+    let (prepared_direct, local_address, initial_generation) = if let Some(anchor) =
+        h2_return_anchor
+    {
+        (
+            None,
+            anchor.local_addr,
+            protector.network_generation().unwrap_or_default(),
+        )
+    } else {
+        let prepared = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(TransportError::TunnelClosed),
+            result = prepare_initial_udp_socket(endpoint, protector.as_ref()) => result.map_err(SocketPrepareError::into_transport_error)?,
+        };
+        let local_address = prepared.local_addr;
+        let initial_generation = prepared.network_generation;
+        (Some(prepared), local_address, initial_generation)
+    };
+    let migration_generation = if is_h2_relay {
+        None
+    } else {
+        protector.network_generation().map(|_| initial_generation)
+    };
     if let Some(attempt) = attempt {
         attempt.record(
             ConnectionEventType::SocketConnected,
@@ -610,7 +661,13 @@ async fn connect_h3_application(
         );
     }
 
-    let family_ceiling = family_udp_payload_ceiling(endpoint);
+    let mut family_ceiling = family_udp_payload_ceiling(endpoint);
+    if is_h2_relay {
+        // Underlay A(H2, mtu=1420) carries outer IP+UDP+QUIC; cap B at 1350B
+        // UDP payload / 1280B inner MTU to preserve IPv6 without fragmentation.
+        family_ceiling = family_ceiling.min(1350);
+        profile_inner_mtu = profile_inner_mtu.min(1280);
+    }
     let quality = attempt
         .map(ConnectionAttemptTelemetry::quality)
         .unwrap_or_default();
@@ -626,7 +683,9 @@ async fn connect_h3_application(
         crate::l4::Limits::platform().configure_connections(&mut quic_config, actor.connections);
     }
     #[cfg(test)]
-    if let Some(actor) = &l4 {
+    if let Some(actor) = &l4
+        && let Some(prepared) = &prepared_direct
+    {
         actor
             .test_options
             .apply(&mut quic_config, &prepared.socket)
@@ -635,13 +694,25 @@ async fn connect_h3_application(
     let mut source_connection_id = [0u8; CONNECTION_ID_LENGTH];
     boring::rand::rand_bytes(&mut source_connection_id)?;
     let source_connection_id = quiche::ConnectionId::from_ref(&source_connection_id);
-    let connection = quiche::connect_with_buffer_factory::<H3BufferFactory>(
-        Some(sni),
-        &source_connection_id,
-        local_address,
-        endpoint,
-        &mut quic_config,
-    )
+    let connection = if let Some(dcid_bytes) = custom_dcid {
+        let dcid = quiche::ConnectionId::from_ref(&dcid_bytes);
+        quiche::connect_with_dcid_and_buffer_factory::<H3BufferFactory>(
+            Some(sni),
+            &source_connection_id,
+            &dcid,
+            local_address,
+            endpoint,
+            &mut quic_config,
+        )
+    } else {
+        quiche::connect_with_buffer_factory::<H3BufferFactory>(
+            Some(sni),
+            &source_connection_id,
+            local_address,
+            endpoint,
+            &mut quic_config,
+        )
+    }
     .map_err(|error| TransportError::Http3(format!("create QUIC connection: {error:?}")))?;
 
     let mut h3_config = quiche::h3::Config::new()
@@ -671,27 +742,41 @@ async fn connect_h3_application(
     let (control_tx, control_rx) = watch::channel(PeerNetworkState::default());
     let (startup_tx, startup_rx) = oneshot::channel();
     let (budget_tx, packet_budget) = watch::channel(None);
+    let (owned_underlay_tx, owned_underlay_rx) = oneshot::channel();
     // Keep the real protected socket, lease, local address and peer for the
-    // QUIC path. Only the handshake's datagram transport is temporary.
-    let relay = match identity.region.as_deref() {
-        Some(crate::exit_region::RegionRoute::Relay(helper)) if l4.is_none() => {
-            Some(Box::pin(helper.open(endpoint, &protector, &cancellation)).await?)
-        }
-        Some(_) => return Err(crate::exit_region::RegionError::MissingHelper.into()),
+    // QUIC path (or RelayOnly for zero-direct-UDP H2-return).
+    let relay = match region_setup {
+        Some(helper) => Some(Box::pin(helper.open(endpoint, &protector, &cancellation)).await?),
         None => None,
     };
-    let active_path = PathSocket::spawn_with_relay(
-        PathId::new(0),
-        prepared.local_addr,
-        prepared.peer_addr,
-        prepared.network_generation,
-        PathSocketRole::Active,
-        prepared.socket,
-        prepared.egress_lease,
-        quality.clone(),
-        UdpReceivePool::default(),
-        relay.clone(),
-    )?;
+    let active_path = if let Some(prepared) = prepared_direct {
+        PathSocket::spawn_with_relay(
+            PathId::new(0),
+            prepared.local_addr,
+            prepared.peer_addr,
+            prepared.network_generation,
+            PathSocketRole::Active,
+            prepared.socket,
+            prepared.egress_lease,
+            quality.clone(),
+            UdpReceivePool::default(),
+            relay.clone(),
+        )?
+    } else {
+        let relay = relay
+            .clone()
+            .ok_or(crate::exit_region::RegionError::MissingHelper)?;
+        PathSocket::spawn_relay_only(
+            PathId::new(0),
+            local_address,
+            endpoint,
+            initial_generation,
+            PathSocketRole::Active,
+            quality.clone(),
+            UdpReceivePool::default(),
+            relay,
+        )
+    };
     let path_sockets = PathSocketSet::with_active(active_path)
         .map_err(|error| TransportError::Http3(error.to_string()))?;
     let actor_cancellation = cancellation.child_token();
@@ -716,6 +801,7 @@ async fn connect_h3_application(
         PmtuPathKey::new(local_address, endpoint),
         l4,
         relay.clone(),
+        owned_underlay_rx,
         actor_cancellation.clone(),
     )));
 
@@ -736,6 +822,7 @@ async fn connect_h3_application(
     match startup {
         Ok(Ok(())) => Ok(H3Tunnel {
             relay,
+            owned_underlay_tx: Some(owned_underlay_tx),
             send: H3SendHalf {
                 sender: Some(outgoing_tx),
             },
@@ -752,7 +839,7 @@ async fn connect_h3_application(
                 migration_tx,
                 endpoint,
                 migration_generation,
-                features.quic_migration,
+                !is_h2_relay && features.quic_migration,
             ),
             attempt: attempt.cloned(),
             packet_budget,
@@ -965,6 +1052,7 @@ async fn run_h3_actor(
     initial_path: PmtuPathKey,
     l4: Option<crate::l4::L4Actor>,
     region_relay: Option<Arc<crate::exit_region::Relay>>,
+    owned_underlay_rx: oneshot::Receiver<OwnedUnderlay>,
     cancellation: CancellationToken,
 ) -> Result<(), TransportError> {
     let mut startup_tx = Some(startup_tx);
@@ -974,6 +1062,40 @@ async fn run_h3_actor(
     let _l4_startup_admission = l4
         .as_ref()
         .and_then(|actor| actor.handle.startup_admission.clone());
+    let underlay_slot: Arc<tokio::sync::Mutex<Option<Box<crate::MasqueRuntime>>>> = Arc::default();
+    let underlay_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let slot_for_watch = Arc::clone(&underlay_slot);
+    let failed_for_watch = Arc::clone(&underlay_failed);
+    let cancel_for_watch = cancellation.clone();
+    let watch_task = AbortOnDropHandle::new(tokio::spawn(async move {
+        let Ok(underlay) = owned_underlay_rx.await else {
+            return;
+        };
+        let mut health = underlay.health;
+        let expected_reconnect = underlay.initial_reconnect_count;
+        *slot_for_watch.lock().await = Some(underlay.runtime);
+        loop {
+            let healthy = matches!(
+                &*health.borrow_and_update(),
+                crate::netstack::RuntimeHealth::Connected {
+                    reconnect_count, ..
+                } if *reconnect_count == expected_reconnect
+            );
+            if !healthy {
+                failed_for_watch.store(true, std::sync::atomic::Ordering::Release);
+                cancel_for_watch.cancel();
+                return;
+            }
+            if health.changed().await.is_err() {
+                failed_for_watch.store(true, std::sync::atomic::Ordering::Release);
+                cancel_for_watch.cancel();
+                return;
+            }
+        }
+    }));
+    let is_h2_relay = region_relay
+        .as_ref()
+        .is_some_and(|relay| relay.is_h2_relay());
     let result = drive_h3_actor(
         &mut path_sockets,
         connection,
@@ -995,10 +1117,18 @@ async fn run_h3_actor(
         initial_path,
         l4,
         region_relay,
+        is_h2_relay,
         cancellation,
     )
     .await;
+    drop(watch_task);
     path_sockets.shutdown_all().await;
+    if let Some(mut underlay) = underlay_slot.lock().await.take() {
+        underlay.shutdown().await;
+    }
+    if underlay_failed.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(TransportError::UnderlyingNetworkChanged);
+    }
     result
 }
 
@@ -1027,6 +1157,7 @@ async fn drive_h3_actor(
     initial_path: PmtuPathKey,
     mut l4: Option<crate::l4::L4Actor>,
     mut region_relay: Option<Arc<crate::exit_region::Relay>>,
+    is_h2_relay: bool,
     cancellation: CancellationToken,
 ) -> Result<(), TransportError> {
     let mut http3 = None;
@@ -1044,13 +1175,17 @@ async fn drive_h3_actor(
     let io_cancel = cancellation;
     let mut incoming_batch = PacketBatch::new();
     let mut inbound_queue_drop_count = 0_u64;
-    let mut pmtu = PmtuController::with_automatic(initial_path, quality.features().automatic_pmtu);
+    let mut pmtu = PmtuController::with_automatic(
+        initial_path,
+        !is_h2_relay && quality.features().automatic_pmtu,
+    );
     let is_l4 = l4.is_some();
     if is_l4 {
         pmtu.set_reliable_stream_mode();
     }
-    let migration_platform_supported = protector.network_generation().is_some();
+    let migration_platform_supported = !is_h2_relay && protector.network_generation().is_some();
     let rebind = !is_l4
+        && !is_h2_relay
         && quality.features().quic_migration
         && migration_platform_supported
         && protector.supports_masque_udp_rebind()
@@ -1139,6 +1274,11 @@ async fn drive_h3_actor(
         if connection.is_established() && http3.is_none() {
             handshake.verify_handshake(attempt)?;
             if let Some(attempt) = attempt {
+                if let Some(edge) =
+                    crate::exit_region::cf_cid::decode_cf_cid(connection.destination_id().as_ref())
+                {
+                    attempt.record_cf_edge_metal(edge);
+                }
                 attempt.record(
                     ConnectionEventType::QuicReady,
                     TransportStage::QuicHandshake,
@@ -1230,7 +1370,10 @@ async fn drive_h3_actor(
                 // capacity on the protected local socket that will actually
                 // carry CONNECT-IP, before declaring any candidate ready.
                 if response_accepted && let Some(relay) = region_relay.take() {
-                    relay.switch_to_local(&io_cancel).await?;
+                    let prewarm_socket = path_sockets
+                        .active()
+                        .and_then(PathSocket::direct_udp_socket);
+                    relay.switch_to_local(prewarm_socket, &io_cancel).await?;
                 }
 
                 // A successful CONNECT is not a usable IPv6 link until an

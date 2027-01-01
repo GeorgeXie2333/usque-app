@@ -589,8 +589,13 @@ void wipe_bytes(guint8* bytes, size_t size) {
 // name and the bytes only; the directory never leaves this function. A
 // cancelled dialog replies null. The copies made here are overwritten once
 // the reply has been serialized.
-void pick_configuration(Shell* self, FlMethodCall* call, bool rules) {
-  const off_t limit = rules ? 16 * 1024 * 1024 : kConfigurationLimit;
+enum class PickKind { kWarpConfig, kMrsRuleSet, kRegionCover };
+
+void pick_configuration(Shell* self, FlMethodCall* call, PickKind kind) {
+  const off_t limit = kind == PickKind::kMrsRuleSet
+                          ? 16 * 1024 * 1024
+                          : (kind == PickKind::kRegionCover ? 64 * 1024
+                                                            : kConfigurationLimit);
   if (self->file_picker_busy) {
     fail(call, "IMPORT_FILE_BUSY", "A file dialog is already open.");
     return;
@@ -599,15 +604,22 @@ void pick_configuration(Shell* self, FlMethodCall* call, bool rules) {
   GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,
       GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
   gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), FALSE);
-  GtkFileFilter* json_files = gtk_file_filter_new();
-  gtk_file_filter_set_name(json_files, rules ? "MRS, TXT, YAML" : "JSON (*.json)");
-  gtk_file_filter_add_pattern(json_files, rules ? "*.mrs" : "*.json");
-  if (rules) {
-    gtk_file_filter_add_pattern(json_files, "*.txt");
-    gtk_file_filter_add_pattern(json_files, "*.yaml");
-    gtk_file_filter_add_pattern(json_files, "*.yml");
+  GtkFileFilter* primary_files = gtk_file_filter_new();
+  if (kind == PickKind::kMrsRuleSet) {
+    gtk_file_filter_set_name(primary_files, "MRS, TXT, YAML");
+    gtk_file_filter_add_pattern(primary_files, "*.mrs");
+    gtk_file_filter_add_pattern(primary_files, "*.txt");
+    gtk_file_filter_add_pattern(primary_files, "*.yaml");
+    gtk_file_filter_add_pattern(primary_files, "*.yml");
+  } else if (kind == PickKind::kRegionCover) {
+    gtk_file_filter_set_name(primary_files, "HEX, BIN (*.hex, *.bin)");
+    gtk_file_filter_add_pattern(primary_files, "*.hex");
+    gtk_file_filter_add_pattern(primary_files, "*.bin");
+  } else {
+    gtk_file_filter_set_name(primary_files, "JSON (*.json)");
+    gtk_file_filter_add_pattern(primary_files, "*.json");
   }
-  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), json_files);
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), primary_files);
   GtkFileFilter* every_file = gtk_file_filter_new();
   gtk_file_filter_set_name(every_file, "*");
   gtk_file_filter_add_pattern(every_file, "*");
@@ -631,8 +643,13 @@ void pick_configuration(Shell* self, FlMethodCall* call, bool rules) {
       struct stat metadata {};
       const bool regular = fd >= 0 && fstat(fd, &metadata) == 0 && S_ISREG(metadata.st_mode);
       if (!regular || metadata.st_size <= 0 || metadata.st_size > limit) {
+        const char* too_large = kind == PickKind::kMrsRuleSet
+                                    ? "MRS_LIMIT"
+                                    : (kind == PickKind::kRegionCover
+                                           ? "REGION_COVER_TOO_LARGE"
+                                           : "IMPORT_CONFIG_TOO_LARGE");
         put(reply, "error", fl_value_new_string(regular && metadata.st_size > limit
-            ? (rules ? "MRS_LIMIT" : "IMPORT_CONFIG_TOO_LARGE") : "IMPORT_FILE_READ_FAILED"));
+            ? too_large : "IMPORT_FILE_READ_FAILED"));
       } else {
         length = static_cast<size_t>(metadata.st_size);
         bytes = static_cast<guint8*>(g_malloc(length));
@@ -841,8 +858,14 @@ void method_call(FlMethodChannel* channel, FlMethodCall* call, gpointer data) {
   } else if (strcmp(method, "readChainConfigurations") == 0) {
     pick_files(self, call);
   } else if (strcmp(method, "readWarpConfiguration") == 0 ||
-             strcmp(method, "readMrsRuleSet") == 0) {
-    pick_configuration(self, call, strcmp(method, "readMrsRuleSet") == 0);
+             strcmp(method, "readMrsRuleSet") == 0 ||
+             strcmp(method, "readRegionCoverFile") == 0) {
+    const PickKind kind = strcmp(method, "readMrsRuleSet") == 0
+                              ? PickKind::kMrsRuleSet
+                              : (strcmp(method, "readRegionCoverFile") == 0
+                                     ? PickKind::kRegionCover
+                                     : PickKind::kWarpConfig);
+    pick_configuration(self, call, kind);
   } else if (strcmp(method, "selectDiagnosticsDestination") == 0 ||
              strcmp(method, "selectWarpSecretDestination") == 0) {
     GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,

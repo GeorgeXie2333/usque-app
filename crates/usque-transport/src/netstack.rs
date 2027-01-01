@@ -867,6 +867,14 @@ impl ManagedTunnelMonitor {
         self.health.borrow().clone()
     }
 
+    pub(crate) fn subscribe_health(&self) -> watch::Receiver<RuntimeHealth> {
+        self.health.clone()
+    }
+
+    pub(crate) fn cf_edge_metal(&self) -> Option<crate::exit_region::cf_cid::CfEdgeMetal> {
+        self.telemetry.cf_edge_metal()
+    }
+
     pub fn statistics(&self) -> TrafficSnapshot {
         self.counters.snapshot()
     }

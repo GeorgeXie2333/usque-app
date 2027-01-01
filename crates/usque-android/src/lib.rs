@@ -81,6 +81,7 @@ mod diagnostic_probe;
 mod exit_probe_task;
 mod firefox_region;
 mod proton_vpn;
+mod region_cover;
 #[cfg(any(test, target_os = "android"))]
 mod runtime_routing;
 #[cfg(feature = "wireguard")]
@@ -241,6 +242,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "group_runtime": engine_ready(),
             "group_preconnect": true,
             "firefox_ip_protection": engine_ready(),
+            "exit_region_restricted_network": engine_ready(),
             "live_ads_rules": engine_ready(),
             "chain_openvpn_multi_endpoint": engine_ready(),
             "application_quic_blocking": engine_ready(),
@@ -2888,6 +2890,9 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             let dir = store.path().parent().ok_or("Invalid storage path")?;
             group_routing::library().clear();
             firefox_region::clear_all();
+            usque_core::exit_region::cover::RegionCoverStore::new(dir)
+                .clear_all()
+                .map_err(|_| "Region cover cleanup failed")?;
             usque_core::chain_exit::store::clear_library(dir)
                 .map_err(|_| "Chain profile cleanup failed")?;
             endpoint_subscriptions::cancel_all_and_clear(dir)?;
@@ -4333,6 +4338,7 @@ struct NativeRegion {
     sources: Vec<&'static str>,
     verified_country: String,
     source: &'static str,
+    via_h2_relay: bool,
 }
 
 #[cfg(any(test, target_os = "android"))]
@@ -4350,6 +4356,7 @@ impl From<&usque_transport::RegionProgress> for NativeRegion {
             sources: region.sources.clone(),
             verified_country: region.verified_country.clone(),
             source: region.source,
+            via_h2_relay: region.via_h2_relay,
         }
     }
 }

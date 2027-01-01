@@ -14,11 +14,13 @@ import java.io.InputStream
  */
 internal object WarpConfigurationFiles {
     const val MAX_BYTES = 32 * 1024
+    const val MAX_COVER_BYTES = 64 * 1024
 
     fun read(
         resolver: ContentResolver,
         uri: Uri,
         rules: Boolean = false,
+        cover: Boolean = false,
     ): Map<String, Any> {
         val name =
             try {
@@ -32,15 +34,21 @@ internal object WarpConfigurationFiles {
             } catch (_: Exception) {
                 ""
             }
-        return read(name, rules) { resolver.openInputStream(uri) }
+        return read(name, rules, cover) { resolver.openInputStream(uri) }
     }
 
     internal fun read(
         name: String,
         rules: Boolean = false,
+        cover: Boolean = false,
         open: () -> InputStream?,
     ): Map<String, Any> {
-        val limit = if (rules) 16 * 1024 * 1024 else MAX_BYTES
+        val limit =
+            when {
+                rules -> 16 * 1024 * 1024
+                cover -> MAX_COVER_BYTES
+                else -> MAX_BYTES
+            }
         val buffer = ByteArray(limit + 1)
         try {
             val count =
@@ -55,7 +63,12 @@ internal object WarpConfigurationFiles {
                     total
                 } ?: error("File unavailable")
             if (count > limit) {
-                val error = if (rules) "MRS_LIMIT" else "IMPORT_CONFIG_TOO_LARGE"
+                val error =
+                    when {
+                        rules -> "MRS_LIMIT"
+                        cover -> "REGION_COVER_TOO_LARGE"
+                        else -> "IMPORT_CONFIG_TOO_LARGE"
+                    }
                 return mapOf("name" to name, "error" to error)
             }
             require(count > 0)

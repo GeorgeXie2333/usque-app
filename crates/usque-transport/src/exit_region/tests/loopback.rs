@@ -86,6 +86,7 @@ async fn socks(
 
 #[cfg(feature = "wireguard")]
 mod concurrent;
+mod restricted;
 
 struct Trace {
     tls: rustls::ServerConfig,
@@ -478,10 +479,16 @@ async fn smart_gate_retries_share_one_private_carrier_only_inside_a_live_round()
     let mut private = attempt.private_profile();
     private.endpoint.port = address.port();
     let work = async {
-        let first = slot.network(&attempt, &private).await.unwrap();
+        let (first, _, _) = slot.network(&attempt, &private).await.unwrap();
         let stamp = first.probe_generation().expect("connected first path");
         let start = Instant::now();
-        let dial = attempt.dial_target(Helper::Tunnel(Box::new(first.clone()), None));
+        let dial = attempt.dial_target(
+            Helper::Tunnel(Box::new(first.clone()), None),
+            relay::ReturnMode::Direct {
+                dcid: None,
+                prewarm: None,
+            },
+        );
         let result = tokio::time::timeout(Duration::from_secs(5), Box::pin(dial))
             .await
             .expect("a silent relay should not exhaust the endpoint race");
@@ -493,7 +500,7 @@ async fn smart_gate_retries_share_one_private_carrier_only_inside_a_live_round()
         assert!(silent.try_recv_from(&mut [0; 2048]).unwrap().0 >= 1200);
         assert!(!attempt.cancel.is_cancelled());
         attempt.cancel = CancellationToken::new();
-        let next = slot.network(&attempt, &private).await.unwrap();
+        let (next, _, _) = slot.network(&attempt, &private).await.unwrap();
         assert_eq!(next.probe_generation(), Some(stamp));
         let generation = attempt.generation;
         attempt.generation = Some(generation.unwrap_or_default().wrapping_add(1));
@@ -566,12 +573,9 @@ async fn strict_trace(expected: &str, outcome: Result<(), RegionError>) {
     )));
     let mut profile = Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
-            strict: false,
             country: "US".into(),
             enabled: true,
-            direct: false,
-            node: None,
-            custom: None,
+            ..Default::default()
         })),
         ip_policy: usque_core::IpPolicy::Ipv4Only,
         warp_ipv4_only: true,
@@ -600,7 +604,7 @@ async fn strict_trace(expected: &str, outcome: Result<(), RegionError>) {
         let target = Box::pin(attempt.dial_via_preset(&private, protector))
             .await
             .unwrap();
-        let mut accepted = attempt.admit(target);
+        let mut accepted = attempt.admit(target, false);
         assert_eq!(accepted.source, "ipv6");
         assert!(accepted.is_alive());
         // Nothing was asked about the exit yet.
@@ -658,12 +662,11 @@ async fn serves_before_its_exit_is_known(route: Route, ipv6: bool) {
         };
         let mut profile = crate::DataPlaneRuntime::headless_profile(&Profile::default());
         profile.exit_region = Some(Box::new(ExitRegionSettings {
-            strict: false,
             country: String::new(),
             enabled: true,
             direct,
-            node: None,
             custom: Some(prepared.summary.as_ref().unwrap().selection()),
+            ..Default::default()
         }));
         profile.ip_policy = usque_core::IpPolicy::Ipv4Only;
         profile.endpoint.selection = usque_core::EndpointSelection::Custom;

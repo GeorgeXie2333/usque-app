@@ -99,6 +99,8 @@ redact_local_message!(agent_v1;
 redact_local_message!(v1;
     FirefoxRegionRequest,
     FirefoxRegionResponse,
+    RegionCoverRequest,
+    RegionCoverResponse,
     GroupRoutingSettings,
     GroupRoutingRequest,
     GroupRoutingResponse,
@@ -2261,5 +2263,61 @@ mod custom_bypass_tests {
                 .unwrap()
                 .custom_bypass
         );
+    }
+
+    #[test]
+    fn exit_region_restricted_network_fields_are_append_only_and_redacted() {
+        let settings = super::v1::ExitRegionSettings {
+            enabled: true,
+            country: "US".into(),
+            carrier: super::v1::RegionCarrierMode::H2Relay as i32,
+            disable_near_edge_pin: true,
+            grease_probes: 4,
+            cover_id: "00000000-0000-0000-0000-000000000001".into(),
+            ..Default::default()
+        };
+        let decoded =
+            super::v1::ExitRegionSettings::decode(settings.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded, settings);
+        let legacy = super::v1::ExitRegionSettings::decode(&[][..]).unwrap();
+        assert_eq!(legacy.carrier, 0);
+        assert!(!legacy.disable_near_edge_pin);
+        assert_eq!(legacy.grease_probes, 0);
+        assert!(legacy.cover_id.is_empty());
+
+        let status = super::v1::RegionStatus {
+            via_h2_relay: true,
+            ..Default::default()
+        };
+        assert!(
+            super::v1::RegionStatus::decode(status.encode_to_vec().as_slice())
+                .unwrap()
+                .via_h2_relay
+        );
+        assert!(
+            !super::v1::RegionStatus::decode(&[][..])
+                .unwrap()
+                .via_h2_relay
+        );
+
+        let caps = super::v1::Capabilities {
+            exit_region_restricted_network: true,
+            ..Default::default()
+        };
+        assert!(
+            super::v1::Capabilities::decode(caps.encode_to_vec().as_slice())
+                .unwrap()
+                .exit_region_restricted_network
+        );
+
+        let req = super::v1::RegionCoverRequest {
+            command_json: r#"{"action":"import","name":"secret.hex"}"#.into(),
+            file_bytes: vec![0xde, 0xad, 0xbe, 0xef],
+        };
+        assert_eq!(format!("{req:?}"), "RegionCoverRequest { [REDACTED] }");
+        let resp = super::v1::RegionCoverResponse {
+            response_json: r#"{"covers":[]}"#.into(),
+        };
+        assert_eq!(format!("{resp:?}"), "RegionCoverResponse { [REDACTED] }");
     }
 }

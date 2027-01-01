@@ -254,12 +254,9 @@ async fn region_path_change(handover: Handover) {
     let region = Profile {
         transport: TransportPolicy::Http3,
         exit_region: Some(Box::new(usque_core::exit_region::ExitRegionSettings {
-            strict: false,
             enabled: true,
             country: "JP".into(),
-            node: None,
-            custom: None,
-            direct: false,
+            ..Default::default()
         })),
         ..Default::default()
     };

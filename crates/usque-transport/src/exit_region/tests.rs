@@ -47,12 +47,11 @@ fn manual_profile(prepared: &PreparedProfile, port: u16) -> (Profile, MasqueTlsI
     let summary = prepared.summary.as_ref().unwrap();
     let mut profile = Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
-            strict: false,
             country: String::new(),
             enabled: true,
             direct: true,
-            node: None,
             custom: Some(summary.selection()),
+            ..Default::default()
         })),
         ip_policy: usque_core::IpPolicy::Ipv4Only,
         ..Default::default()
@@ -219,12 +218,11 @@ async fn manual_helper_denies_self_reference_and_private_route_conflicts() {
     let mut p = helper(1080);
     let mut profile = Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
-            strict: false,
             country: String::new(),
             enabled: true,
             direct: true,
-            node: None,
             custom: Some(p.summary.as_ref().unwrap().selection()),
+            ..Default::default()
         })),
         ..Profile::default()
     };
@@ -340,12 +338,9 @@ async fn helpers_that_led_elsewhere_use_up_the_round_and_end_it() {
 
     let mut profile = Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
-            strict: false,
             country: "JP".into(),
             enabled: true,
-            direct: false,
-            node: None,
-            custom: None,
+            ..Default::default()
         })),
         ..Default::default()
     };

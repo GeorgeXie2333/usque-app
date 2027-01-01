@@ -1,10 +1,12 @@
 //! Exit-region admission for one H3 CONNECT-IP carrier. A is a private
 //! underlay for a helper. Only B is ever returned to the application's stack.
+pub(crate) mod cf_cid;
 pub(crate) mod check;
 pub(crate) mod direct;
 pub mod firefox;
 mod prefetch;
 mod preset;
+pub(crate) mod prewarm;
 pub use prefetch::RegionPrefetch;
 mod probe;
 mod race;
@@ -25,17 +27,20 @@ use crate::{
     ConnectionTelemetry, InternalNetwork, MasqueRuntime, MasqueTlsIdentity, SocketProtector,
     TransportError,
 };
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use usque_core::exit_region::{ExitRegionSettings, MAX_NODES, ROUND_LIMIT};
+use usque_core::exit_region::{
+    ExitRegionSettings, MAX_NODES, ROUND_LIMIT, RegionCarrierMode, cover::RegionCoverSequence,
+};
 use usque_core::vpngate::{
     CatalogueHttp, CatalogueStore, DirectoryDownloader, DirectoryError, GateFailure,
     PreparedProfile, RegionCandidate, ServerSummary, WarpCatalogueSource,
 };
-use usque_core::{AddressFamily, DataPlaneMode, Profile, TransportPolicy};
+use usque_core::{AddressFamily, DataPlaneMode, Profile, Transport, TransportPolicy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RegionError {
@@ -92,6 +97,7 @@ pub(crate) struct RegionSelection {
     firefox: Option<std::sync::Weak<firefox::Session>>,
     store: CatalogueStore,
     manual: Option<Box<PreparedProfile>>,
+    cover: Option<Arc<RegionCoverSequence>>,
     #[cfg(feature = "wireguard")]
     accounts: Option<crate::proton_vpn::regions::Accounts>,
     check: check::ExitCheck,
@@ -168,12 +174,21 @@ impl MasqueTlsIdentity {
                 firefox: None,
                 store: CatalogueStore::new(cache_dir),
                 manual,
+                cover: None,
                 #[cfg(feature = "wireguard")]
                 accounts: None,
                 check: Default::default(),
             },
         ))));
         Ok(())
+    }
+
+    /// Attach a validated app-scoped cover sequence for direct-UDP warm-up.
+    pub fn bind_region_cover(&mut self, cover: Option<Arc<RegionCoverSequence>>) {
+        if let Some(RegionRoute::Selection(selection)) = self.region.as_mut().and_then(Arc::get_mut)
+        {
+            selection.cover = cover;
+        }
     }
 
     /// Only the outer Smart intent carries the local account store. Neither
@@ -360,12 +375,20 @@ struct Attempt<'a> {
 type Connection = (MasqueTunnel, AddressFamily);
 type DialResult = Result<Connection, TransportError>;
 
-/// A carrier on the local network, ready for traffic. Its helper has stopped.
+/// A carrier on the local network (or over an owned H2 underlay), ready for
+/// traffic. Its helper has stopped.
 pub(crate) struct Admitted {
     connection: Connection,
     source: &'static str,
     /// Identifies the helper to [`check::ExitCheck`].
     helper: Option<String>,
+    via_h2_relay: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttemptCarrier {
+    DirectUdp { allow_auto_h2_promote: bool },
+    H2Relay,
 }
 
 #[async_trait::async_trait]
@@ -408,11 +431,11 @@ pub(crate) fn connect<'a>(
                 if let Some(check) = identity.region.as_deref().and_then(RegionRoute::check) {
                     check.admitted_from(admitted.helper, admitted.source == "vpngate");
                 }
-                telemetry.finish_region_round(Some(admitted.source));
+                telemetry.finish_region_round(Some(admitted.source), admitted.via_h2_relay);
                 Ok(admitted.connection)
             }
             Err(error) => {
-                telemetry.finish_region_round(None);
+                telemetry.finish_region_round(None, false);
                 Err(error)
             }
         }
@@ -461,6 +484,7 @@ async fn connect_round(
         let source = manual_source(settings);
         telemetry.begin_region_round(None, 0, round.remaining, round.expires, vec![source]);
         let mut last = RegionError::HelperUnavailable;
+        let mut manual_h2_fallback = false;
         while let Some(deadline) = round.next_deadline()? {
             if telemetry.startup_is_cancelled() {
                 return Err(TransportError::TunnelClosed);
@@ -479,7 +503,17 @@ async fn connect_round(
                 deadline,
                 source,
             };
-            let mut work = Box::pin(attempt.run(&mut selection));
+            let carrier = match settings.carrier {
+                RegionCarrierMode::H2Relay => AttemptCarrier::H2Relay,
+                RegionCarrierMode::AutoH2Fallback if manual_h2_fallback => AttemptCarrier::H2Relay,
+                RegionCarrierMode::AutoH2Fallback => AttemptCarrier::DirectUdp {
+                    allow_auto_h2_promote: true,
+                },
+                RegionCarrierMode::DirectUdp => AttemptCarrier::DirectUdp {
+                    allow_auto_h2_promote: false,
+                },
+            };
+            let mut work = Box::pin(attempt.run_with_carrier(&mut selection, carrier));
             let result = tokio::select! {
                 biased;
                 _ = telemetry.startup_cancelled() => None,
@@ -511,7 +545,21 @@ async fn connect_round(
                     | RegionError::MissingHelper
                     | RegionError::Cleanup),
                 )) => return Err(e.into()),
-                Err(TransportError::ExitRegion(e)) => last = e,
+                Err(TransportError::ExitRegion(e)) => {
+                    if settings.carrier == RegionCarrierMode::AutoH2Fallback
+                        && matches!(
+                            e,
+                            RegionError::Migration
+                                | RegionError::QuicSilent
+                                | RegionError::Timeout
+                                | RegionError::Handshake
+                                | RegionError::HelperUnavailable
+                        )
+                    {
+                        manual_h2_fallback = true;
+                    }
+                    last = e;
+                }
                 Err(TransportError::VpnGate(GateFailure::Proton(failure)))
                     if !failure.retryable() =>
                 {
@@ -527,7 +575,12 @@ async fn connect_round(
                     | TransportError::SocketProtection(_)
                     | TransportError::EndpointPinMismatch),
                 ) => return Err(error),
-                Err(_) => last = RegionError::HelperUnavailable,
+                Err(_) => {
+                    if settings.carrier == RegionCarrierMode::AutoH2Fallback {
+                        manual_h2_fallback = true;
+                    }
+                    last = RegionError::HelperUnavailable;
+                }
             }
             if telemetry.startup_is_cancelled() {
                 return Err(TransportError::TunnelClosed);
@@ -538,6 +591,9 @@ async fn connect_round(
                 return Err(TransportError::UnderlyingNetworkChanged);
             }
             if Instant::now() >= attempt.deadline {
+                if settings.carrier == RegionCarrierMode::AutoH2Fallback {
+                    manual_h2_fallback = true;
+                }
                 last = RegionError::Timeout;
             }
         }
@@ -547,15 +603,96 @@ async fn connect_round(
 
 impl Attempt<'_> {
     fn private_profile(&self) -> Profile {
+        self.private_profile_for(false, false)
+    }
+
+    fn private_profile_for(&self, force_h2: bool, h2_relay_mtu: bool) -> Profile {
         let mut private = crate::DataPlaneRuntime::headless_profile(self.profile);
         private.exit_region = None;
-        // This private carrier reaches a helper, not the application exit.
+        // This private carrier reaches a helper (or relays B over H2), not the
+        // application exit. Allow H2 fallback when UDP is blocked.
+        private.transport = if force_h2 {
+            TransportPolicy::Http2
+        } else {
+            TransportPolicy::Auto
+        };
         private.warp_ipv4_only = false;
         private.mesh_inbound = false;
         private.private_network = Default::default();
-        private.mtu = crate::chain_mss::WARP_MTU;
+        private.mtu = if h2_relay_mtu {
+            1420
+        } else {
+            crate::chain_mss::WARP_MTU
+        };
         private.proxy.dns_mode = usque_core::ProxyDnsMode::Remote;
         private
+    }
+
+    fn prewarm_plan(&self, settings: &ExitRegionSettings) -> Option<prewarm::PrewarmPlan> {
+        let cover = match self.identity.region.as_deref() {
+            Some(RegionRoute::Selection(selection)) => selection.cover.clone(),
+            _ => None,
+        };
+        let plan = prewarm::PrewarmPlan {
+            cover,
+            grease_probes: settings.grease_probes,
+        };
+        (!plan.is_empty()).then_some(plan)
+    }
+
+    fn probe_endpoints(&self) -> Vec<(SocketAddr, String)> {
+        let sni = self.profile.endpoint.sni.clone();
+        if let Some(endpoints) = self.telemetry.region_endpoints.as_ref() {
+            let mut list: Vec<(SocketAddr, String)> = endpoints
+                .candidates
+                .iter()
+                .map(|addr| (*addr, sni.clone()))
+                .collect();
+            if let Some(fallback) = endpoints.fallback
+                && !list.iter().any(|(addr, _)| *addr == fallback)
+            {
+                list.push((fallback, sni));
+            }
+            return list;
+        }
+        if self.profile.endpoint.subscription_id.is_some()
+            && let Some(sub) = self.profile.subscription_endpoint.as_ref()
+        {
+            let port = sub.effective_port(self.profile.endpoint.port);
+            match &sub.host {
+                usque_core::endpoint_subscriptions::SubscriptionEndpointHost::Ipv4(ip) => {
+                    return vec![(SocketAddr::new((*ip).into(), port), sni)];
+                }
+                usque_core::endpoint_subscriptions::SubscriptionEndpointHost::Ipv6(ip) => {
+                    return vec![(SocketAddr::new((*ip).into(), port), sni)];
+                }
+                usque_core::endpoint_subscriptions::SubscriptionEndpointHost::Domain(_) => {}
+            }
+        }
+        if self.profile.endpoint.selection == usque_core::EndpointSelection::Automatic
+            && self.profile.endpoint.preset_region.is_none()
+            && self.profile.endpoint.subscription_id.is_none()
+        {
+            let pool = self.identity.endpoint_pool();
+            return crate::endpoint_race::automatic_h3_endpoints(
+                self.profile,
+                pool,
+                self.protector.as_ref(),
+            )
+            .into_iter()
+            .map(|addr| (addr, sni.clone()))
+            .collect();
+        }
+        let v4 = self.profile.endpoint.ipv4_socket();
+        let v6 = self.profile.endpoint.ipv6_socket();
+        match self.profile.ip_policy {
+            usque_core::IpPolicy::Ipv4Only => vec![(v4, sni)],
+            usque_core::IpPolicy::Ipv6Only => vec![(v6, sni)],
+            usque_core::IpPolicy::PreferIpv6 => vec![(v6, sni.clone()), (v4, sni)],
+            usque_core::IpPolicy::Auto | usque_core::IpPolicy::PreferIpv4 => {
+                vec![(v4, sni.clone()), (v6, sni)]
+            }
+        }
     }
 
     async fn open_underlay(&self, private: &Profile) -> Result<MasqueRuntime, TransportError> {
@@ -570,43 +707,181 @@ impl Attempt<'_> {
         .await
     }
 
+    #[cfg(test)]
     async fn run(&self, selection: &mut Selection<'_>) -> Admission {
-        let private = self.private_profile();
-        let mut underlay = None;
-        let network = if selection.settings.direct {
-            direct::network(
+        let carrier = match selection.settings.carrier {
+            RegionCarrierMode::H2Relay => AttemptCarrier::H2Relay,
+            RegionCarrierMode::AutoH2Fallback => AttemptCarrier::DirectUdp {
+                allow_auto_h2_promote: true,
+            },
+            RegionCarrierMode::DirectUdp => AttemptCarrier::DirectUdp {
+                allow_auto_h2_promote: false,
+            },
+        };
+        self.run_with_carrier(selection, carrier).await
+    }
+
+    async fn run_with_carrier(
+        &self,
+        selection: &mut Selection<'_>,
+        carrier: AttemptCarrier,
+    ) -> Admission {
+        match carrier {
+            AttemptCarrier::H2Relay => self.run_h2_relay(selection, None).await,
+            AttemptCarrier::DirectUdp {
+                allow_auto_h2_promote,
+            } => {
+                let private = self.private_profile_for(false, allow_auto_h2_promote);
+                let mut underlay = None;
+                let network = if selection.settings.direct {
+                    direct::network(
+                        self.profile,
+                        selection.manual.ok_or(RegionError::MissingHelper)?,
+                        self.protector.clone(),
+                        self.cancel.clone(),
+                    )?
+                } else {
+                    let runtime = Box::new(self.open_underlay(&private).await?);
+                    if allow_auto_h2_promote
+                        && runtime.health().path().transport == Transport::Http2
+                    {
+                        // Direct UDP to Cloudflare already failed during A's Auto race;
+                        // promote in place on this live H2 underlay immediately.
+                        return self.run_h2_relay(selection, Some(runtime)).await;
+                    }
+                    let network = runtime.internal_network();
+                    underlay = Some(runtime);
+                    network
+                };
+                let permission = network.direct_helper.as_ref().map(|a| a.permission.clone());
+                let dcid =
+                    self.resolve_direct_near_edge_dcid(selection.settings, underlay.as_deref());
+                let prewarm = self.prewarm_plan(selection.settings);
+                let result = self
+                    .dial_via_helper(
+                        selection,
+                        &private,
+                        network,
+                        relay::ReturnMode::Direct { dcid, prewarm },
+                    )
+                    .await;
+                if let Some(mut underlay) = underlay {
+                    underlay.shutdown().await;
+                }
+                if permission.is_some_and(|permission| permission.denied()) {
+                    if let Ok((tunnel, _)) = result {
+                        tunnel.shutdown().await;
+                    }
+                    return Err(TransportError::SocketProtection(
+                        "region helper authorization denied".into(),
+                    ));
+                }
+                Ok(self.admit(result?, false))
+            }
+        }
+    }
+
+    fn resolve_direct_near_edge_dcid(
+        &self,
+        settings: &ExitRegionSettings,
+        underlay: Option<&MasqueRuntime>,
+    ) -> Option<[u8; 20]> {
+        if !settings.near_edge_pin {
+            return None;
+        }
+        underlay
+            .and_then(|runtime| runtime.monitor().cf_edge_metal())
+            .and_then(|edge| cf_cid::encode_cf_dcid(edge.colo_id, 0).ok())
+    }
+
+    async fn run_h2_relay(
+        &self,
+        selection: &mut Selection<'_>,
+        existing_h2: Option<Box<MasqueRuntime>>,
+    ) -> Admission {
+        let private = self.private_profile_for(true, true);
+        let mut underlay = match existing_h2 {
+            Some(runtime) => runtime,
+            None => Box::new(self.open_underlay(&private).await?),
+        };
+        let endpoints = self.probe_endpoints();
+        let anchor = match cf_cid::probe_h2_return_anchor(
+            &underlay.internal_network(),
+            &endpoints,
+            self.identity,
+            &self.cancel,
+            self.deadline,
+        )
+        .await
+        {
+            Ok(anchor) => Arc::new(anchor),
+            Err(error) => {
+                underlay.shutdown().await;
+                return Err(error);
+            }
+        };
+        let helper_network = if selection.settings.direct {
+            match direct::network(
                 self.profile,
                 selection.manual.ok_or(RegionError::MissingHelper)?,
                 self.protector.clone(),
                 self.cancel.clone(),
-            )?
+            ) {
+                Ok(network) => network,
+                Err(error) => {
+                    underlay.shutdown().await;
+                    return Err(error);
+                }
+            }
         } else {
-            let runtime = self.open_underlay(&private).await?;
-            let network = runtime.internal_network();
-            underlay = Some(runtime);
-            network
+            underlay.internal_network()
         };
-        let permission = network.direct_helper.as_ref().map(|a| a.permission.clone());
-        let result = self.dial_via_helper(selection, &private, network).await;
-        if let Some(mut underlay) = underlay {
-            underlay.shutdown().await;
-        }
+        let permission = helper_network
+            .direct_helper
+            .as_ref()
+            .map(|a| a.permission.clone());
+        let result = self
+            .dial_via_helper(
+                selection,
+                &private,
+                helper_network,
+                relay::ReturnMode::H2Relay(anchor),
+            )
+            .await;
         if permission.is_some_and(|permission| permission.denied()) {
             if let Ok((tunnel, _)) = result {
                 tunnel.shutdown().await;
             }
+            underlay.shutdown().await;
             return Err(TransportError::SocketProtection(
                 "region helper authorization denied".into(),
             ));
         }
-        Ok(self.admit(result?))
+        match result {
+            Ok((mut tunnel, family)) => {
+                if let MasqueTunnel::Http3(h3) = &mut tunnel
+                    && h3.via_h2_relay()
+                {
+                    h3.attach_owned_underlay(underlay);
+                    return Ok(self.admit((tunnel, family), true));
+                }
+                tunnel.shutdown().await;
+                underlay.shutdown().await;
+                Err(RegionError::Migration.into())
+            }
+            Err(error) => {
+                underlay.shutdown().await;
+                Err(error)
+            }
+        }
     }
 
-    fn admit(&self, connection: Connection) -> Admitted {
+    fn admit(&self, connection: Connection, via_h2_relay: bool) -> Admitted {
         Admitted {
             connection,
             source: self.source,
             helper: None,
+            via_h2_relay,
         }
     }
 
@@ -615,6 +890,7 @@ impl Attempt<'_> {
         selection: &mut Selection<'_>,
         private: &Profile,
         network: InternalNetwork,
+        return_mode: relay::ReturnMode,
     ) -> DialResult {
         let check = self.identity.region.as_deref().and_then(RegionRoute::check);
         self.telemetry.region_stage("config");
@@ -638,7 +914,7 @@ impl Attempt<'_> {
                 Arc::default(),
             )
             .map_err(|_| RegionError::HelperUnavailable)?;
-            return self.dial_target(Helper::Socks(proxy)).await;
+            return self.dial_target(Helper::Socks(proxy), return_mode).await;
         }
         self.telemetry.region_stage("helper");
         let (mut driver, tunnel, params) = Box::pin(crate::vpngate::GateDriver::start(
@@ -685,8 +961,40 @@ impl Attempt<'_> {
                 };
                 let result = match ready {
                     Ok(()) => {
-                        self.dial_target(Helper::tunnel(helper_network, &prepared))
-                            .await
+                        let fallback_prewarm = match &return_mode {
+                            relay::ReturnMode::Direct {
+                                dcid: Some(_),
+                                prewarm,
+                            } => Some(prewarm.clone()),
+                            _ => None,
+                        };
+                        let first = self
+                            .dial_target(
+                                Helper::tunnel(helper_network.clone(), &prepared),
+                                return_mode,
+                            )
+                            .await;
+                        match first {
+                            Err(ref error)
+                                if fallback_prewarm.is_some()
+                                    && !race::terminal(error)
+                                    && !self.cancel.is_cancelled()
+                                    && Instant::now() + Duration::from_secs(4) < self.deadline =>
+                            {
+                                // Graceful fallback: if custom near-edge DCID was
+                                // rejected or timed out, retry once over the open
+                                // helper with a standard random DCID.
+                                self.dial_target(
+                                    Helper::tunnel(helper_network, &prepared),
+                                    relay::ReturnMode::Direct {
+                                        dcid: None,
+                                        prewarm: fallback_prewarm.flatten(),
+                                    },
+                                )
+                                .await
+                            }
+                            other => other,
+                        }
                     }
                     Err(error) => Err(error),
                 };
@@ -704,12 +1012,16 @@ impl Attempt<'_> {
         result
     }
 
-    async fn dial_target(&self, helper: Helper) -> DialResult {
+    async fn dial_target(&self, helper: Helper, return_mode: relay::ReturnMode) -> DialResult {
         let manual = self
             .profile
             .active_region()
             .is_some_and(|region| !region.automatic());
-        let mut setup = relay::Setup::new(helper, manual);
+        let h2_anchor_endpoint = match &return_mode {
+            relay::ReturnMode::H2Relay(anchor) => Some(anchor.endpoint),
+            relay::ReturnMode::Direct { .. } => None,
+        };
+        let mut setup = relay::Setup::new(helper, manual, return_mode);
         if self.source == "vpngate" && !manual {
             setup.gate = Some(Arc::default());
             self.telemetry.region_stage("quic");
@@ -719,10 +1031,19 @@ impl Attempt<'_> {
             .identity
             .on_route(Some(RegionRoute::Relay(setup.clone())));
         let dial_cancel = self.cancel.child_token();
-        let telemetry = self
+        let mut telemetry = self
             .telemetry
             .clone()
             .with_startup_cancellation(dial_cancel.clone());
+        if let Some(endpoint) = h2_anchor_endpoint {
+            // Pin the dial exclusively to the exact probed H2-return endpoint
+            // so B's DCID and 5-tuple anchor match deterministically.
+            telemetry.region_endpoints = Some(Arc::new(Endpoints {
+                generation: self.generation.unwrap_or_default(),
+                candidates: vec![endpoint],
+                fallback: None,
+            }));
+        }
         let mut dial = Box::pin(crate::netstack::connect_single_with_policy(
             self.profile,
             &identity,
@@ -754,7 +1075,8 @@ impl Attempt<'_> {
                 dial.await
             }
         }?;
-        // The peer has acknowledged a full-sized packet from the local socket.
+        // The peer has acknowledged a full-sized packet from the local socket
+        // (or from the pinned H2-return socket).
         if let MasqueTunnel::Http3(h3) = &tunnel
             && h3.region_switched()
         {

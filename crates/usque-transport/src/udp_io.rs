@@ -288,7 +288,7 @@ pub struct UdpBatchIo {
     relay: Option<Arc<crate::exit_region::Relay>>,
     #[cfg(target_os = "linux")]
     standby: Option<Arc<standby::StandbyWrites>>,
-    socket: UdpSocket,
+    socket: Option<UdpSocket>,
     local_address: SocketAddr,
     mode: AtomicU8,
     receive_observation: Option<Arc<receive_observation::ReceiveObservation>>,
@@ -357,11 +357,39 @@ impl std::fmt::Debug for UdpBatchIo {
 
 impl UdpBatchIo {
     pub(crate) fn socket_buffer_sizes(&self) -> (Option<u64>, Option<u64>) {
-        let socket = socket2::SockRef::from(&self.socket);
+        let Some(socket) = &self.socket else {
+            return (None, None);
+        };
+        let socket = socket2::SockRef::from(socket);
         (
             socket.recv_buffer_size().ok().map(|n| n as u64),
             socket.send_buffer_size().ok().map(|n| n as u64),
         )
+    }
+
+    pub(crate) fn direct_socket(&self) -> Option<&UdpSocket> {
+        self.socket.as_ref()
+    }
+
+    pub(crate) fn relay_only(
+        local_address: SocketAddr,
+        relay: Arc<crate::exit_region::Relay>,
+        quality: NetworkQualityTelemetry,
+        pool: UdpReceivePool,
+    ) -> Self {
+        Self {
+            relay: Some(relay),
+            #[cfg(target_os = "linux")]
+            standby: None,
+            socket: None,
+            local_address,
+            mode: AtomicU8::new(UdpBatchMode::Portable as u8),
+            receive_observation: None,
+            fallback_reason: AtomicU8::new(0),
+            segmentation: AtomicBool::new(false),
+            pool: pool.inner,
+            quality,
+        }
     }
 
     pub fn new(socket: UdpSocket, quality: NetworkQualityTelemetry) -> io::Result<Self> {
@@ -416,7 +444,7 @@ impl UdpBatchIo {
             relay: None,
             #[cfg(target_os = "linux")]
             standby: None,
-            socket,
+            socket: Some(socket),
             local_address,
             mode: AtomicU8::new(mode as u8),
             receive_observation,
@@ -493,21 +521,24 @@ impl UdpBatchIo {
             });
             return Ok(1);
         }
+        let Some(socket) = &self.socket else {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        };
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(cancelled_error()),
-                ready = self.socket.readable() => ready?,
+                ready = socket.readable() => ready?,
             }
             let mode = self.mode();
-            let result = self.socket.try_io(Interest::READABLE, || {
+            let result = socket.try_io(Interest::READABLE, || {
                 #[cfg(any(test, feature = "fault-injection"))]
                 if let Some(result) = self.injected_receive() {
                     return result;
                 }
                 match mode {
                     UdpBatchMode::Portable => portable::try_recv_batch(
-                        &self.socket,
+                        socket,
                         self.local_address,
                         output,
                         &self.quality,
@@ -555,11 +586,14 @@ impl UdpBatchIo {
             // The actor retains the unsent tail, including across the switch.
             return Ok(1);
         }
+        let Some(socket) = &self.socket else {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        };
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(cancelled_error()),
-                ready = self.socket.writable() => ready?,
+                ready = socket.writable() => ready?,
             }
             // Only the nonblocking physical write is inside the fence. Do
             // not hold it while waiting for I/O or a nested helper path.
@@ -569,7 +603,7 @@ impl UdpBatchIo {
                 None => None,
             };
             let mode = self.mode();
-            let result = self.socket.try_io(Interest::WRITABLE, || {
+            let result = socket.try_io(Interest::WRITABLE, || {
                 #[cfg(any(test, feature = "fault-injection"))]
                 if let Some(result) = self.injected_send(batch) {
                     return result;
@@ -621,9 +655,11 @@ impl UdpBatchIo {
         use crate::fault_injection::{FaultKind, FaultPoint};
         Some(match self.quality.take_fault(FaultPoint::UdpSend)? {
             FaultKind::SendMmsgPartial(limit) => {
+                let Some(socket) = &self.socket else {
+                    return Some(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
+                };
                 let length = usize::from(limit).min(batch.len());
-                let result =
-                    portable::try_send_batch(&self.socket, &batch[..length], &self.quality);
+                let result = portable::try_send_batch(socket, &batch[..length], &self.quality);
                 if result.as_ref().is_ok_and(|sent| *sent < batch.len()) {
                     self.quality.record_udp_partial_batch();
                 }
@@ -642,8 +678,12 @@ impl UdpBatchIo {
 
     #[cfg(any(target_os = "android", target_os = "linux"))]
     fn try_recv_batch_unix(&self, output: &mut RecvBatch) -> io::Result<usize> {
+        let socket = self
+            .socket
+            .as_ref()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
         unix_batch::try_recv_batch(
-            &self.socket,
+            socket,
             self.local_address,
             output,
             &self.quality,
@@ -661,28 +701,34 @@ impl UdpBatchIo {
 
     #[cfg(any(target_os = "android", target_os = "linux"))]
     fn try_send_batch_unix(&self, batch: &[SendDatagram<'_>]) -> io::Result<usize> {
-        let plain = |batch: &[SendDatagram<'_>]| {
-            unix_batch::try_send_batch(&self.socket, batch, &self.quality)
-        };
+        let socket = self
+            .socket
+            .as_ref()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        let plain =
+            |batch: &[SendDatagram<'_>]| unix_batch::try_send_batch(socket, batch, &self.quality);
         if !self.segmentation.load(Ordering::Acquire) {
             return plain(batch);
         }
         self.finish_offloaded_send(
             batch,
-            unix_batch::try_send_segmented(&self.socket, batch, &self.quality),
+            unix_batch::try_send_segmented(socket, batch, &self.quality),
             plain,
         )
     }
 
     fn try_send_batch_portable(&self, batch: &[SendDatagram<'_>]) -> io::Result<usize> {
-        let plain = |batch: &[SendDatagram<'_>]| {
-            portable::try_send_batch(&self.socket, batch, &self.quality)
-        };
+        let socket = self
+            .socket
+            .as_ref()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        let plain =
+            |batch: &[SendDatagram<'_>]| portable::try_send_batch(socket, batch, &self.quality);
         #[cfg(windows)]
         if self.segmentation.load(Ordering::Acquire) {
             return self.finish_offloaded_send(
                 batch,
-                portable::try_send_segmented(&self.socket, batch, &self.quality),
+                portable::try_send_segmented(socket, batch, &self.quality),
                 plain,
             );
         }

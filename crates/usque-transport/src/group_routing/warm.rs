@@ -346,12 +346,9 @@ mod tests {
             ..Default::default()
         }));
         p.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
-            strict: false,
             enabled: true,
             country: "JP".into(),
-            node: None,
-            custom: None,
-            direct: false,
+            ..Default::default()
         }));
         let warm = dormant(&p);
         assert!(

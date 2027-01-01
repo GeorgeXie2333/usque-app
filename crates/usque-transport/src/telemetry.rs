@@ -229,6 +229,10 @@ impl ConnectionAttemptTelemetry {
         let _ = self.key_exchange.set(group);
     }
 
+    pub(crate) fn record_cf_edge_metal(&self, edge: crate::exit_region::cf_cid::CfEdgeMetal) {
+        self.telemetry.set_cf_edge_metal(edge);
+    }
+
     pub(crate) fn promote(&self) {
         if self.telemetry.quality.activate_attempt(&self.quality) {
             self.telemetry.record_tunnel_ready(
@@ -296,6 +300,8 @@ pub struct RegionProgress {
     /// The kind of source whose helper was admitted.
     pub source: &'static str,
     pub recovery: RegionRecovery,
+    /// True when the admitted regional carrier runs over an owned H2 underlay.
+    pub via_h2_relay: bool,
 }
 
 /// Receives every change to [`RegionProgress`] for one connection owner.
@@ -306,6 +312,7 @@ struct TelemetryState {
     helper_country: Option<String>,
     region: Option<RegionProgress>,
     region_sink: Option<RegionSink>,
+    cf_edge_metal: Option<crate::exit_region::cf_cid::CfEdgeMetal>,
     capacity: usize,
     attempt_started: Instant,
     events: VecDeque<ConnectionEvent>,
@@ -334,6 +341,7 @@ impl ConnectionTelemetry {
                 helper_country: None,
                 region: None,
                 region_sink: None,
+                cf_edge_metal: None,
                 capacity,
                 attempt_started: Instant::now(),
                 events: VecDeque::with_capacity(capacity),
@@ -369,6 +377,14 @@ impl ConnectionTelemetry {
 
     pub(crate) fn helper_country(&self) -> Option<String> {
         self.state().helper_country.clone()
+    }
+
+    pub(crate) fn set_cf_edge_metal(&self, edge: crate::exit_region::cf_cid::CfEdgeMetal) {
+        self.state().cf_edge_metal = Some(edge);
+    }
+
+    pub(crate) fn cf_edge_metal(&self) -> Option<crate::exit_region::cf_cid::CfEdgeMetal> {
+        self.state().cf_edge_metal
     }
 
     /// Publish regional progress to the owner of a connection, including
@@ -439,6 +455,7 @@ impl ConnectionTelemetry {
                 sources,
                 verified_country: String::new(),
                 source: "",
+                via_h2_relay: false,
             });
         });
     }
@@ -520,7 +537,7 @@ impl ConnectionTelemetry {
     }
 
     /// Ends the round, naming the kind of source that opened the carrier.
-    pub(crate) fn finish_region_round(&self, admitted: Option<&'static str>) {
+    pub(crate) fn finish_region_round(&self, admitted: Option<&'static str>, via_h2_relay: bool) {
         self.update_region(|region| {
             if let Some(region) = region {
                 region.searching = false;
@@ -533,6 +550,9 @@ impl ConnectionTelemetry {
                 if let Some(source) = admitted {
                     region.source = source;
                     region.stage = "verify";
+                    region.via_h2_relay = via_h2_relay;
+                } else {
+                    region.via_h2_relay = false;
                 }
             }
         });
@@ -901,7 +921,7 @@ mod tests {
             telemetry.region_attempt_started();
         }
         assert_eq!(updates.borrow_and_update().as_ref().unwrap().attempts, 5);
-        telemetry.finish_region_round(Some("proton"));
+        telemetry.finish_region_round(Some("proton"), false);
         let opened = updates.borrow_and_update().clone().unwrap();
         // The session runs before its exit is known.
         assert!(!opened.searching && opened.verified_country.is_empty());
@@ -913,7 +933,7 @@ mod tests {
         assert_eq!(finished.sources, ["ipv6", "proton", "vpngate"]);
         // Later attempts and an unchanged state publish nothing.
         telemetry.region_attempt_started();
-        telemetry.finish_region_round(None);
+        telemetry.finish_region_round(None, false);
         assert!(!updates.has_changed().unwrap());
         assert_eq!(telemetry.region_progress(), Some(finished.clone()));
         // A recovery round starts over without the previous observation.
@@ -921,7 +941,7 @@ mod tests {
         let manual = updates.borrow_and_update().clone().unwrap();
         assert!(manual.searching && manual.target_country.is_empty());
         assert!(manual.verified_country.is_empty() && manual.source.is_empty());
-        telemetry.finish_region_round(None);
+        telemetry.finish_region_round(None, false);
         let failed = updates.borrow_and_update().clone().unwrap();
         assert!(!failed.searching && failed.verified_country.is_empty());
         // The regional underlay never reports to the owner.
@@ -948,7 +968,7 @@ mod tests {
                 .verified_country
                 .is_empty()
         );
-        telemetry.finish_region_round(Some("socks5"));
+        telemetry.finish_region_round(Some("socks5"), false);
         telemetry.set_region_exit(Some("CA".into()));
         assert_eq!(updates.borrow().as_ref().unwrap().verified_country, "CA");
         telemetry.set_region_exit(None);
@@ -967,7 +987,7 @@ mod tests {
         telemetry.begin_region_round(Some("JP"), 2, 5, expires, vec!["proton"]);
         telemetry.region_attempt_started();
         assert_eq!(updates.borrow().as_ref().unwrap().attempts, 3);
-        telemetry.finish_region_round(Some("proton"));
+        telemetry.finish_region_round(Some("proton"), false);
         telemetry.set_region_exit(Some("JP".into()));
         assert_eq!(updates.borrow().as_ref().unwrap().verified_country, "JP");
         let (next_sink, next) = tokio::sync::watch::channel(None);

@@ -135,6 +135,27 @@ class NetworkQualityFieldsTest {
         }
     }
 
+    @Test fun exitRegionRestrictedNetworkCapabilityAndViaH2RelayAreForwarded() {
+        val key = "exit_region_restricted_network"
+        assertEquals(true, NetworkQualityFields.capabilities("{\"$key\":true}").getValue(key))
+        for (source in listOf(null, "{}", "{\"$key\":false}", "{\"$key\":\"true\"}", "invalid")) {
+            assertEquals(false, NetworkQualityFields.capabilities(source).getValue(key))
+        }
+        val status =
+            RegionStatusFields.status(
+                JSONObject()
+                    .put("searching", false)
+                    .put("target_country", "JP")
+                    .put("verified_country", "JP")
+                    .put("max_attempts", 5)
+                    .put("attempts", 1)
+                    .put("deadline_unix_ms", 0)
+                    .put("source", "proton")
+                    .put("via_h2_relay", true),
+            )
+        assertEquals(true, status?.get("via_h2_relay"))
+    }
+
     @Test fun warpExitCapabilityRequiresExplicitBooleanSupport() {
         val key = "warp_ipv4_only"
         assertEquals(true, NetworkQualityFields.capabilities("{\"$key\":true}").getValue(key))

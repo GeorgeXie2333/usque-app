@@ -38,6 +38,64 @@ pub(super) async fn connect(
     telemetry: &ConnectionTelemetry,
     intent: &RegionSelection,
 ) -> Admission {
+    match intent.settings.carrier {
+        RegionCarrierMode::H2Relay => {
+            Box::pin(connect_pass(
+                profile, identity, protector, telemetry, intent, true,
+            ))
+            .await
+        }
+        RegionCarrierMode::DirectUdp => {
+            Box::pin(connect_pass(
+                profile, identity, protector, telemetry, intent, false,
+            ))
+            .await
+        }
+        RegionCarrierMode::AutoH2Fallback => {
+            match Box::pin(connect_pass(
+                profile,
+                identity,
+                protector.clone(),
+                telemetry,
+                intent,
+                false,
+            ))
+            .await
+            {
+                Ok(admitted) => Ok(admitted),
+                Err(error)
+                    if !telemetry.startup_is_cancelled()
+                        && !race::terminal(&error)
+                        && !matches!(
+                            error,
+                            TransportError::ExitRegion(
+                                RegionError::NoNodes
+                                    | RegionError::WrongCountry
+                                    | RegionError::DirectoryUnavailable
+                                    | RegionError::MissingHelper
+                                    | RegionError::Cleanup
+                            )
+                        ) =>
+                {
+                    Box::pin(connect_pass(
+                        profile, identity, protector, telemetry, intent, true,
+                    ))
+                    .await
+                }
+                Err(error) => Err(error),
+            }
+        }
+    }
+}
+
+async fn connect_pass(
+    profile: &Profile,
+    identity: &MasqueTlsIdentity,
+    protector: Arc<dyn SocketProtector>,
+    telemetry: &ConnectionTelemetry,
+    intent: &RegionSelection,
+    h2_relay: bool,
+) -> Admission {
     let RegionSelection {
         settings, store, ..
     } = intent;
@@ -111,7 +169,8 @@ pub(super) async fn connect(
             sources.push(Source::Firefox(nodes.into()));
         }
     }
-    if let Some(region) = settings.smart_preset()
+    if !h2_relay
+        && let Some(region) = settings.smart_preset()
         && !intent.check.excluded().contains(PRESET)
         && let Ok(tier) = identity.endpoint_preset_tier()
         && protector.region_preset_eligible(region.hostname(tier), profile.endpoint.port)
@@ -198,7 +257,7 @@ pub(super) async fn connect(
             let gate = &gate;
             let wrong = &wrong;
             Box::pin(async move {
-                let (next, result) = dial(source, &attempt, intent, wrong, gate).await;
+                let (next, result) = dial(source, &attempt, intent, wrong, gate, h2_relay).await;
                 if settings.strict
                     && let Ok(mut accepted) = result
                 {
@@ -300,7 +359,7 @@ impl GateUnderlay {
         &mut self,
         attempt: &Attempt<'_>,
         private: &Profile,
-    ) -> Result<InternalNetwork, TransportError> {
+    ) -> Result<(InternalNetwork, Option<u16>, Transport), TransportError> {
         if attempt.cancel.is_cancelled() {
             return Err(TransportError::TunnelClosed);
         }
@@ -310,26 +369,41 @@ impl GateUnderlay {
         if let Some(runtime) = &self.runtime {
             let network = runtime.internal_network();
             if self.stamp.is_some() && network.probe_generation() == self.stamp {
-                return Ok(network);
+                return Ok((
+                    network,
+                    runtime.monitor().cf_edge_metal().map(|e| e.colo_id),
+                    runtime.health().path().transport,
+                ));
             }
             self.close().await;
         }
         let runtime = Box::new(attempt.open_underlay(private).await?);
         let network = runtime.internal_network();
+        let colo_id = runtime.monitor().cf_edge_metal().map(|e| e.colo_id);
+        let transport = runtime.health().path().transport;
         self.stamp = network.probe_generation();
         self.runtime = Some(runtime);
-        Ok(network)
+        Ok((network, colo_id, transport))
     }
 }
 
 impl GateRound {
-    async fn try_node(&self, attempt: &Attempt<'_>, selection: &mut Selection<'_>) -> Admission {
+    async fn try_node(
+        &self,
+        attempt: &Attempt<'_>,
+        selection: &mut Selection<'_>,
+        h2_relay: bool,
+    ) -> Admission {
         attempt.telemetry.region_stage("bootstrap");
-        let private = attempt.private_profile();
+        if h2_relay {
+            return attempt.run_h2_relay(selection, None).await;
+        }
+        let allow_auto_promote = selection.settings.carrier == RegionCarrierMode::AutoH2Fallback;
+        let private = attempt.private_profile_for(false, allow_auto_promote);
         // Serialize only creation of the private WARP transport. Each
         // configuration, OpenVPN driver, H3 handshake and migration is
         // independent and has its own cancellation and silence budget.
-        let network = self
+        let (network, colo_id, transport) = self
             .underlay
             .lock()
             .await
@@ -338,10 +412,25 @@ impl GateRound {
         if attempt.cancel.is_cancelled() {
             return Err(TransportError::TunnelClosed);
         }
+        if allow_auto_promote && transport == Transport::Http2 {
+            return attempt.run_h2_relay(selection, None).await;
+        }
+        let dcid = selection
+            .settings
+            .near_edge_pin
+            .then_some(colo_id)
+            .flatten()
+            .and_then(|colo| cf_cid::encode_cf_dcid(colo, 0).ok());
+        let prewarm = attempt.prewarm_plan(selection.settings);
         let tunnel = attempt
-            .dial_via_helper(selection, &private, network)
+            .dial_via_helper(
+                selection,
+                &private,
+                network,
+                relay::ReturnMode::Direct { dcid, prewarm },
+            )
             .await?;
-        Ok(attempt.admit(tunnel))
+        Ok(attempt.admit(tunnel, false))
     }
 }
 
@@ -351,6 +440,7 @@ async fn dial(
     intent: &RegionSelection,
     wrong: &std::collections::HashSet<String>,
     gate: &GateRound,
+    h2_relay: bool,
 ) -> (Option<Source>, Admission) {
     let RegionSelection {
         settings,
@@ -383,18 +473,89 @@ async fn dial(
             let key = candidate.key.clone();
             let revoked = candidate.revoked();
             let retry_handle = candidate.retry_handle();
-            let dial = attempt.dial_target(Helper::Firefox(candidate));
-            tokio::pin!(dial);
-            let result = tokio::select! {
-                biased;
-                _ = revoked.cancelled() => {
-                    attempt.cancel.cancel();
-                    if let Ok(connection) = dial.await {
-                        connection.shutdown().await;
+            let result = if h2_relay {
+                let private = attempt.private_profile_for(true, true);
+                let mut underlay = match attempt.open_underlay(&private).await {
+                    Ok(runtime) => Box::new(runtime),
+                    Err(error) => {
+                        let next = (!nodes.is_empty() && !revoked.is_cancelled())
+                            .then_some(Source::Firefox(nodes));
+                        return (next, opened_by(Err(error), Some(key)));
                     }
-                    Err(RegionError::HelperUnavailable.into())
+                };
+                let endpoints = attempt.probe_endpoints();
+                let anchor = match cf_cid::probe_h2_return_anchor(
+                    &underlay.internal_network(),
+                    &endpoints,
+                    attempt.identity,
+                    &attempt.cancel,
+                    attempt.deadline,
+                )
+                .await
+                {
+                    Ok(anchor) => Arc::new(anchor),
+                    Err(error) => {
+                        underlay.shutdown().await;
+                        let next = (!nodes.is_empty() && !revoked.is_cancelled())
+                            .then_some(Source::Firefox(nodes));
+                        return (next, opened_by(Err(error), Some(key)));
+                    }
+                };
+                let dial = attempt.dial_target(
+                    Helper::Firefox(candidate),
+                    relay::ReturnMode::H2Relay(anchor),
+                );
+                tokio::pin!(dial);
+                let dialed = tokio::select! {
+                    biased;
+                    _ = revoked.cancelled() => {
+                        attempt.cancel.cancel();
+                        if let Ok(connection) = dial.await {
+                            connection.shutdown().await;
+                        }
+                        Err(RegionError::HelperUnavailable.into())
+                    }
+                    result = &mut dial => result,
+                };
+                match dialed {
+                    Ok((mut tunnel, family)) => {
+                        if let MasqueTunnel::Http3(h3) = &mut tunnel
+                            && h3.via_h2_relay()
+                        {
+                            h3.attach_owned_underlay(underlay);
+                            Ok(attempt.admit((tunnel, family), true))
+                        } else {
+                            tunnel.shutdown().await;
+                            underlay.shutdown().await;
+                            Err(RegionError::Migration.into())
+                        }
+                    }
+                    Err(error) => {
+                        underlay.shutdown().await;
+                        Err(error)
+                    }
                 }
-                result = &mut dial => result.map(|connection| attempt.admit(connection)),
+            } else {
+                let prewarm = attempt.prewarm_plan(settings);
+                let dial = attempt.dial_target(
+                    Helper::Firefox(candidate),
+                    relay::ReturnMode::Direct {
+                        dcid: None,
+                        prewarm,
+                    },
+                );
+                tokio::pin!(dial);
+                tokio::select! {
+                    biased;
+                    _ = revoked.cancelled() => {
+                        attempt.cancel.cancel();
+                        if let Ok(connection) = dial.await {
+                            connection.shutdown().await;
+                        }
+                        Err(RegionError::HelperUnavailable.into())
+                    }
+                    result = &mut dial => result.map(|connection| attempt.admit(connection, false)),
+                }
             };
             let retryable = !attempt.cancel.is_cancelled()
                 && !revoked.is_cancelled()
@@ -418,7 +579,7 @@ async fn dial(
         }
         Source::Gate(nodes) => {
             selection.candidates = nodes;
-            let result = Box::pin(gate.try_node(attempt, &mut selection)).await;
+            let result = Box::pin(gate.try_node(attempt, &mut selection, h2_relay)).await;
             let mut nodes = selection.candidates.unwrap_or_default();
             let node = nodes.next().map(|node| node.summary().id.clone());
             if let Some(id) = &node
@@ -455,7 +616,18 @@ async fn dial(
                 return (None, Err(TransportError::TunnelClosed));
             }
             selection.manual = Some(&prepared);
-            let result = Box::pin(attempt.run(&mut selection)).await;
+            let carrier = if h2_relay {
+                AttemptCarrier::H2Relay
+            } else if settings.carrier == RegionCarrierMode::AutoH2Fallback {
+                AttemptCarrier::DirectUdp {
+                    allow_auto_h2_promote: true,
+                }
+            } else {
+                AttemptCarrier::DirectUdp {
+                    allow_auto_h2_promote: false,
+                }
+            };
+            let result = Box::pin(attempt.run_with_carrier(&mut selection, carrier)).await;
             (next, opened_by(result, Some(server)))
         }
     }

@@ -33,7 +33,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 libc.workspace = true
 p256.workspace = true
-quiche.workspace = true
+quiche = { workspace = true, features = ["custom-client-dcid"] }
 reqwest = { workspace = true, optional = true }
 rustls.workspace = true
 serde_json.workspace = true

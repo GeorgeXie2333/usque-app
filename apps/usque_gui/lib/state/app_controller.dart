@@ -48,6 +48,15 @@ class AppController extends ChangeNotifier {
     return engine as FirefoxRegionClient;
   }
 
+  RegionCoverClient? get regionCoverClient {
+    final engine = _engine;
+    if (_clearing || _disposed || engine is! RegionCoverClient) return null;
+    if (engineCapabilities?.exitRegionRestrictedNetwork != true) {
+      return null;
+    }
+    return engine as RegionCoverClient;
+  }
+
   final settingsNavigationRequests = ValueNotifier<int>(0);
 
   void requestSettingsNavigation() {

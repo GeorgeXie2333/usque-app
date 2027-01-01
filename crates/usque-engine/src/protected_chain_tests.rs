@@ -95,12 +95,9 @@ async fn whole_profile_region_handoff_keeps_draft_and_uses_http3_for_admission()
     target.transport = usque_core::TransportPolicy::Http2;
     target.masque_connections = 4;
     target.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
-        strict: false,
         country: "US".into(),
         enabled: true,
-        node: None,
-        custom: None,
-        direct: false,
+        ..Default::default()
     }));
     service.reconfigure_active_profile(target).await.unwrap();
     let stored = service.config_snapshot().await.active_profile().unwrap();
@@ -130,12 +127,9 @@ async fn protected_handoff_retires_the_previous_regions_sender() {
     old.send_replace(report("JP"));
     target.disable_chain();
     target.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
-        strict: false,
         country: "CA".into(),
         enabled: true,
-        node: None,
-        custom: None,
-        direct: false,
+        ..Default::default()
     }));
     target.apply_region_transport();
     let snapshot = service

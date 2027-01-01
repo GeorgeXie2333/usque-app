@@ -343,6 +343,12 @@ fn spawn_runtime(
                 None
             };
             tls.bind_exit_region(p, &group_root, None).ok()?;
+            if let Some(cover_id) = p.active_region().and_then(|region| region.cover_id) {
+                let cover = usque_core::exit_region::cover::RegionCoverStore::new(&group_root)
+                    .load(cover_id)
+                    .ok()?;
+                tls.bind_region_cover(Some(Arc::new(cover)));
+            }
             #[cfg(feature = "wireguard")]
             if let Ok(cipher) = super::chain_exit::profile_cipher() {
                 tls.bind_smart_proton(&group_root, cipher);
@@ -371,6 +377,14 @@ fn spawn_runtime(
             .is_err()
         {
             return START_INVALID_PROFILE;
+        }
+        if let Some(cover_id) = profile.active_region().and_then(|region| region.cover_id) {
+            let Ok(cover) = usque_core::exit_region::cover::RegionCoverStore::new(&geo_cache_dir)
+                .load(cover_id)
+            else {
+                return START_INVALID_PROFILE;
+            };
+            tls_identity.bind_region_cover(Some(Arc::new(cover)));
         }
         if let Some(prefetch) = REGION_PREFETCH.get() {
             prefetch.attach(&profile, &geo_cache_dir, &tls_identity);

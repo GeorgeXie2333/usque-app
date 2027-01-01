@@ -13,7 +13,8 @@ class PreviewEngine
         InitialIdentityClient,
         OnboardingPermissionsClient,
         EndpointSubscriptionClient,
-        VpnGateClient {
+        VpnGateClient,
+        RegionCoverClient {
   @override
   Future<Map<String, Object?>> scenarioCommand(
     Map<String, Object?> command,
@@ -57,7 +58,37 @@ class PreviewEngine
     h3CongestionControlAlgorithms: CongestionControlAlgorithm.values,
     tlsFingerprints: TlsFingerprint.values,
     exitRegion: true,
+    exitRegionRestrictedNetwork: true,
   );
+
+  final Map<String, RegionCoverMetadata> _covers =
+      <String, RegionCoverMetadata>{};
+
+  @override
+  Future<RegionCoverFile?> pickRegionCoverFile() async => null;
+
+  @override
+  Future<List<RegionCoverMetadata>> listRegionCovers() async =>
+      _covers.values.toList(growable: false);
+
+  @override
+  Future<RegionCoverMetadata> importRegionCover(RegionCoverFile file) async {
+    final id =
+        '00000000-0000-4000-8000-${(_covers.length + 1).toString().padLeft(12, '0')}';
+    final meta = RegionCoverMetadata(
+      id: id,
+      displayName: file.name,
+      packetCount: 1,
+      totalBytes: file.bytes.length,
+      durationMs: 0,
+    );
+    _covers[id] = meta;
+    return meta;
+  }
+
+  @override
+  Future<bool> deleteRegionCover(String coverId) async =>
+      _covers.remove(coverId) != null;
 
   /// Simulated WARP exit region inventory. No helper is ever contacted; the
   /// counts only drive the picker and editor.
@@ -135,6 +166,7 @@ class PreviewEngine
       sources: sources,
       verifiedCountry: automatic ? region.country : 'JP',
       source: sources.last,
+      viaH2Relay: region.carrier == RegionCarrierMode.h2Relay,
     );
     return true;
   }

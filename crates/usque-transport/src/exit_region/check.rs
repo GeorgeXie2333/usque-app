@@ -522,20 +522,19 @@ mod tests {
             };
             let route = Arc::new(RegionRoute::Selection(Box::new(RegionSelection {
                 settings: ExitRegionSettings {
-                    strict: false,
                     country: country.into(),
                     enabled: true,
-                    direct: false,
-                    node: None,
                     // A chosen server has no target country.
                     custom: country.is_empty().then(|| {
                         let helper = super::super::tests::helper_at("192.0.2.42", 1080);
                         helper.summary.unwrap().selection()
                     }),
+                    ..Default::default()
                 },
                 store: CatalogueStore::new(Path::new("unused")),
                 firefox: None,
                 manual: None,
+                cover: None,
                 #[cfg(feature = "wireguard")]
                 accounts: None,
                 check: ExitCheck::default(),
@@ -566,7 +565,7 @@ mod tests {
             self.telemetry
                 .begin_region_round(Some("JP"), 0, MAX_NODES, expires, Vec::new());
             self.check().admitted(Some(helper.into()));
-            self.telemetry.finish_region_round(Some("proton"));
+            self.telemetry.finish_region_round(Some("proton"), false);
             self.check().carry()
         }
 

@@ -47,6 +47,23 @@ internal object NativeEngine {
         sensitiveInput: ByteArray,
     ): String?
 
+    fun regionCover(
+        configPath: String,
+        command: String,
+        fileBytes: ByteArray,
+    ): String? =
+        if (libraryLoaded) {
+            nativeRegionCover(configPath, command, fileBytes)
+        } else {
+            null
+        }
+
+    private external fun nativeRegionCover(
+        configPath: String,
+        command: String,
+        fileBytes: ByteArray,
+    ): String?
+
     private external fun nativeInitializeChainCrypto(codec: ChainProfileCipher): Boolean
 
     fun groupRouting(

@@ -70,7 +70,8 @@ const _proton = ExitRegionSettings(
   ),
 );
 
-class _Engine extends WorkflowEngine implements VpnGateClient, ProtonVpnClient {
+class _Engine extends WorkflowEngine
+    implements VpnGateClient, ProtonVpnClient, RegionCoverClient {
   Map<String, int> proton = {};
   bool signedOut = false;
   bool readyDuplicate = false;
@@ -78,6 +79,41 @@ class _Engine extends WorkflowEngine implements VpnGateClient, ProtonVpnClient {
   bool localIpv6 = false;
   bool directoryError = false;
   final protonCalls = <String>[];
+  final Map<String, RegionCoverMetadata> covers = {};
+  RegionCoverFile? nextCoverFile;
+  bool failCoverImport = false;
+  final deletedCovers = <String>[];
+
+  @override
+  Future<RegionCoverFile?> pickRegionCoverFile() async => nextCoverFile;
+
+  @override
+  Future<List<RegionCoverMetadata>> listRegionCovers() async =>
+      covers.values.toList(growable: false);
+
+  @override
+  Future<RegionCoverMetadata> importRegionCover(RegionCoverFile file) async {
+    if (failCoverImport || !file.isUsable) {
+      throw const EngineException('REGION_COVER_INVALID_FORMAT', 'Invalid');
+    }
+    const id = '11111111-2222-4333-8444-555555555555';
+    final meta = RegionCoverMetadata(
+      id: id,
+      displayName: file.name,
+      packetCount: 2,
+      totalBytes: file.bytes.length,
+      durationMs: 40,
+    );
+    covers[id] = meta;
+    return meta;
+  }
+
+  @override
+  Future<bool> deleteRegionCover(String coverId) async {
+    deletedCovers.add(coverId);
+    return covers.remove(coverId) != null;
+  }
+
   @override
   Future<ProtonVpnResult> protonVpn(
     Map<String, Object?> command, {
@@ -172,8 +208,10 @@ class _Engine extends WorkflowEngine implements VpnGateClient, ProtonVpnClient {
     throw UnimplementedError();
   }
 
+  EngineCapabilities? customCapabilities;
   @override
-  Future<EngineCapabilities?> getCapabilities() async => _capabilities;
+  Future<EngineCapabilities?> getCapabilities() async =>
+      customCapabilities ?? _capabilities;
 }
 
 Finder _key(String key) => find.byKey(ValueKey(key));
@@ -2271,6 +2309,197 @@ void main() {
             now: DateTime.utc(2030),
           ),
           '1:05 left',
+        );
+      },
+    );
+
+    test(
+      'restricted-network exit region settings, capabilities and viaH2Relay round-trip over protobuf',
+      () {
+        const coverId = '11111111-2222-4333-8444-555555555555';
+        const settings = ExitRegionSettings(
+          enabled: true,
+          country: 'US',
+          carrier: RegionCarrierMode.autoH2Fallback,
+          nearEdgePin: false,
+          greaseProbes: 6,
+          coverId: coverId,
+        );
+        expect(ExitRegionSettings.fromMap(settings.toMap()), settings);
+        expect(
+          () => ExitRegionSettings.fromMap({
+            'enabled': true,
+            'country': 'US',
+            'grease_probes': 17,
+          }),
+          throwsFormatException,
+        );
+        expect(
+          () => ExitRegionSettings.fromMap({
+            'enabled': true,
+            'country': 'US',
+            'cover_id': '00000000-0000-0000-0000-000000000000',
+          }),
+          throwsFormatException,
+        );
+
+        const codec = ControlCodec();
+        final profile = UsqueProfile.defaultProfile().copyWith(
+          exitRegion: settings,
+        );
+        final encodedProfile = codec.encodeProfile(profile);
+        final catalogPayload = ControlPayloadWriter()
+          ..message(1, encodedProfile)
+          ..string(2, profile.id);
+        final catalogResponse = ControlPayloadWriter()
+          ..string(1, 'p1')
+          ..message(12, catalogPayload.takeBytes());
+        final decodedProfile = codec
+            .decodeResponse(codec.frame(catalogResponse.takeBytes()), 'p1')
+            .profileCatalog!
+            .profiles
+            .single;
+        expect(decodedProfile.exitRegion, settings);
+
+        final region = ControlPayloadWriter()
+          ..boolean(1, false)
+          ..string(2, 'US')
+          ..unsigned(3, 1)
+          ..unsigned(4, 5)
+          ..string(6, 'proton')
+          ..string(7, 'US')
+          ..string(8, 'proton')
+          ..boolean(14, true);
+        final snapshot = ControlPayloadWriter()
+          ..enumeration(1, 3)
+          ..message(26, region.takeBytes());
+        final statusResponse = ControlPayloadWriter()
+          ..string(1, 's1')
+          ..message(11, snapshot.takeBytes());
+        final decodedStatus = debugDecodeStatusFrame(
+          codec.frame(statusResponse.takeBytes()),
+          's1',
+        ).region!;
+        expect(decodedStatus.viaH2Relay, isTrue);
+        expect(RegionStatus.fromMap(decodedStatus.toMap()), decodedStatus);
+
+        final caps = ControlPayloadWriter()
+          ..boolean(71, true)
+          ..boolean(79, true);
+        final capsResponse = ControlPayloadWriter()
+          ..string(1, 'c1')
+          ..message(15, caps.takeBytes());
+        final decodedCaps = codec
+            .decodeResponse(codec.frame(capsResponse.takeBytes()), 'c1')
+            .capabilities!;
+        expect(decodedCaps.exitRegionRestrictedNetwork, isTrue);
+      },
+    );
+
+    testWidgets(
+      'restricted-network controls gate on capability, manage cover import/remove and render viaH2Relay status',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({'region_notice_seen': true});
+        const restrictedCaps = EngineCapabilities(
+          tlsFingerprints: TlsFingerprint.values,
+          exitRegion: true,
+          exitRegionRestrictedNetwork: true,
+          networkSettingsApplication: true,
+          automaticEndpoints: true,
+          vpnGateTcp: true,
+          chainProtonVpn: true,
+          protonServerSwitching: true,
+        );
+        final engine = _Engine()
+          ..proton = {'US': 3}
+          ..customCapabilities = restrictedCaps
+          ..nextCoverFile = RegionCoverFile(
+            name: 'warm.hex',
+            bytes: Uint8List.fromList([0xde, 0xad, 0xbe, 0xef]),
+          );
+        final app = await home(
+          tester,
+          engine,
+          region: const ExitRegionSettings(country: 'US'),
+        );
+        app.engineCapabilities = restrictedCaps;
+        await show(
+          tester,
+          app,
+          const EngineSnapshot(
+            phase: ConnectionPhase.connected,
+            transport: 'h3',
+            region: RegionStatus(
+              targetCountry: 'US',
+              attempts: 1,
+              maxAttempts: 5,
+              sources: ['proton'],
+              verifiedCountry: 'US',
+              source: 'proton',
+              viaH2Relay: true,
+            ),
+          ),
+        );
+
+        expect(
+          ExitLocationView.of(app).detail,
+          app.strings.get('region_h2_warp'),
+        );
+
+        final pushed = Navigator.of(tester.element(_key('home-exit-location')))
+            .push<void>(
+              MaterialPageRoute<void>(
+                builder: (_) => ExitRegionScreen(controller: app),
+              ),
+            );
+        await tester.pumpAndSettle();
+
+        expect(find.text(app.strings.get('region_h2_warp')), findsOneWidget);
+        // Scroll the SubPage first so PageStorage records a double offset,
+        // proving ExpansionTile uses its own PageStorageKey without crashing.
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, -180));
+        await tester.pumpAndSettle();
+        final restrictedSection = find.byKey(
+          const PageStorageKey<String>('region-restricted-section'),
+        );
+        expect(restrictedSection, findsOneWidget);
+        await tester.ensureVisible(restrictedSection);
+        await tester.pumpAndSettle();
+        await tester.tap(restrictedSection);
+        await tester.pumpAndSettle();
+
+        // Increment GREASE probes to 2 and import a cover file.
+        await _tap(tester, 'region-grease-inc');
+        await _tap(tester, 'region-grease-inc');
+        expect(tester.widget<Text>(_key('region-grease-value')).data, '2');
+
+        await _tap(tester, 'region-cover-import');
+        expect(find.textContaining('warm.hex'), findsOneWidget);
+
+        // Switch to Auto HTTP/2 fallback and save.
+        await _tap(tester, 'region-carrier-auto-h2');
+        await _tap(tester, 'region-apply');
+        if (_key('region-confirm').evaluate().isNotEmpty) {
+          await _tap(tester, 'region-confirm');
+        }
+        await pushed;
+
+        final saved = app.activeProfile.exitRegion!;
+        expect(saved.carrier, RegionCarrierMode.autoH2Fallback);
+        expect(saved.nearEdgePin, isTrue);
+        expect(saved.greaseProbes, 2);
+        expect(saved.coverId, '11111111-2222-4333-8444-555555555555');
+
+        // When capability is false, restricted-network section stays hidden.
+        app.engineCapabilities = _capabilities;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(
+          workflowHost(app, home: ExitRegionScreen(controller: app)),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const PageStorageKey<String>('region-restricted-section')),
+          findsNothing,
         );
       },
     );

@@ -302,12 +302,9 @@ fn profile(peer: SocketAddr) -> Profile {
     p.endpoint.port = peer.port();
     p.ip_policy = IpPolicy::Ipv4Only;
     p.exit_region = Some(Box::new(ExitRegionSettings {
-        strict: false,
         enabled: true,
         country: "JP".into(),
-        node: None,
-        custom: None,
-        direct: false,
+        ..Default::default()
     }));
     p.apply_region_transport();
     p
@@ -1317,6 +1314,10 @@ async fn staggered_automatic_siblings_do_not_abort_inflight_firefox_single_pass(
     let setup = Arc::new(crate::exit_region::relay::Setup::new(
         crate::exit_region::relay::Helper::Firefox(candidate),
         false,
+        crate::exit_region::relay::ReturnMode::Direct {
+            dcid: None,
+            prewarm: None,
+        },
     ));
     assert!(setup.is_single_pass());
     assert!(setup.h3_candidate_timeout() >= Duration::from_secs(25));

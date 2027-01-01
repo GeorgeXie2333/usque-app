@@ -110,12 +110,9 @@ async fn the_first_of_three_migrations_wins_and_the_others_release_their_sockets
         };
         let mut profile = Profile {
             exit_region: Some(Box::new(ExitRegionSettings {
-                strict: false,
                 country: "US".into(),
                 enabled: true,
-                direct: false,
-                node: None,
-                custom: None,
+                ..Default::default()
             })),
             ip_policy: usque_core::IpPolicy::Ipv4Only,
             ..Default::default()
@@ -153,7 +150,7 @@ async fn the_first_of_three_migrations_wins_and_the_others_release_their_sockets
                             private.endpoint.port = first.port();
                             Box::pin(attempt.dial_via_preset(&private, protector))
                                 .await
-                                .map(|target| attempt.admit(target))
+                                .map(|target| attempt.admit(target, false))
                         }
                         PathKind::Helper(prepared) => {
                             let store = CatalogueStore::new(Path::new("unused"));

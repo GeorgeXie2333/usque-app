@@ -979,12 +979,9 @@ mod tests {
         let plain = Profile::default();
         let region = |country: &str| Profile {
             exit_region: Some(Box::new(usque_core::exit_region::ExitRegionSettings {
-                strict: false,
                 enabled: true,
                 country: country.into(),
-                node: None,
-                custom: None,
-                direct: false,
+                ..Default::default()
             })),
             ..plain.clone()
         };

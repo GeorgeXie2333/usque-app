@@ -236,6 +236,7 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
     case "readChainConfigurations": readConfigurations(result)
     case "readWarpConfiguration": readWarpConfiguration(result)
     case "readMrsRuleSet": readWarpConfiguration(result, rules: true)
+    case "readRegionCoverFile": readWarpConfiguration(result, cover: true)
     case "selectDiagnosticsDestination":
       selectDestination(name: "usque-diagnostics.zip", title: "Export diagnostics", type: .zip, result: result)
     case "selectWarpSecretDestination":
@@ -513,7 +514,9 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
   /// Chooses the one config.json to import. Only the file name and its bytes
   /// reach Dart; the directory stays here. A cancelled panel replies nil. Any
   /// file type is selectable because upstream usque lets users name the file.
-  private func readWarpConfiguration(_ result: @escaping FlutterResult, rules: Bool = false) {
+  private func readWarpConfiguration(
+    _ result: @escaping FlutterResult, rules: Bool = false, cover: Bool = false
+  ) {
     guard !dialogOpen, let window else {
       result(FlutterError(code: "IMPORT_FILE_BUSY", message: text("A file picker is already open."), details: nil)); return
     }
@@ -526,13 +529,16 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
     panel.canChooseFiles = true
     if rules {
       panel.allowedContentTypes = ["mrs", "txt", "yaml", "yml"].compactMap { UTType(filenameExtension: $0) }
+    } else if cover {
+      panel.allowedContentTypes = ["hex", "bin"].compactMap { UTType(filenameExtension: $0) }
     }
     panel.beginSheetModal(for: window) { [weak self] response in
       self?.dialogOpen = false
       guard response == .OK, let url = panel.url else { result(nil); return }
       DispatchQueue.global(qos: .userInitiated).async {
         let file = rules ? DesktopConfigurationFiles.readMrs(url)
-          : DesktopConfigurationFiles.readWarpConfiguration(url)
+          : (cover ? DesktopConfigurationFiles.readRegionCover(url)
+                   : DesktopConfigurationFiles.readWarpConfiguration(url))
         DispatchQueue.main.async {
           if let bytes = file.bytes {
             result(["name": file.name, "bytes": FlutterStandardTypedData(bytes: bytes)])

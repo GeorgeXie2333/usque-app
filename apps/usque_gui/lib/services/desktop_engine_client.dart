@@ -49,7 +49,8 @@ class DesktopEngineClient
         TunnelHostClient,
         GroupRoutingClient,
         EndpointSubscriptionClient,
-        FirefoxRegionAuthClient {
+        FirefoxRegionAuthClient,
+        RegionCoverClient {
   late final FirefoxRegionController _firefox = FirefoxRegionController(
     sendCommand: (command, sensitiveInput) => _serialized(() async {
       final payload = ControlPayloadWriter()
@@ -93,6 +94,71 @@ class DesktopEngineClient
   @override
   Future<void> removeFirefoxPool(String profileId) =>
       _firefox.removePool(profileId);
+
+  Future<Map<String, Object?>> _regionCoverCommand(
+    Map<String, Object?> command, {
+    Uint8List? fileBytes,
+  }) => _serialized(() async {
+    final payload = ControlPayloadWriter()
+      ..string(1, jsonEncode(command))
+      ..bytes(2, fileBytes ?? Uint8List(0));
+    final encoded = payload.takeBytes();
+    try {
+      final map =
+          (await _request(65, encoded)).regionCover ??
+          const <String, Object?>{'error': 'REGION_COVER_STORAGE_FAILED'};
+      final error = map['error'];
+      if (error is String && error.isNotEmpty) {
+        throw EngineException(error, 'Cover command failed.');
+      }
+      return map;
+    } finally {
+      encoded.fillRange(0, encoded.length, 0);
+    }
+  });
+
+  @override
+  Future<RegionCoverFile?> pickRegionCoverFile() =>
+      pickRegionCoverFileFromPlatform();
+
+  @override
+  Future<List<RegionCoverMetadata>> listRegionCovers() async {
+    final map = await _regionCoverCommand({'action': 'list'});
+    final raw = map['covers'];
+    if (raw is! List) return const <RegionCoverMetadata>[];
+    return [
+      for (final item in raw)
+        if (item is Map) RegionCoverMetadata.fromMap(item),
+    ];
+  }
+
+  @override
+  Future<RegionCoverMetadata> importRegionCover(RegionCoverFile file) async {
+    if (!file.isUsable) {
+      throw EngineException(
+        file.errorCode ?? 'IMPORT_FILE_READ_FAILED',
+        'The cover file could not be imported.',
+      );
+    }
+    final map = await _regionCoverCommand({
+      'action': 'import',
+      'name': file.name,
+    }, fileBytes: file.bytes);
+    final cover = map['cover'];
+    if (cover is! Map) {
+      throw const EngineException(
+        'REGION_COVER_STORAGE_FAILED',
+        'Missing imported cover metadata.',
+      );
+    }
+    return RegionCoverMetadata.fromMap(cover);
+  }
+
+  @override
+  Future<bool> deleteRegionCover(String coverId) async {
+    final map = await _regionCoverCommand({'action': 'delete', 'id': coverId});
+    return map['deleted'] == true;
+  }
 
   @override
   Future<void> refreshFirefoxPool(String profileId) =>

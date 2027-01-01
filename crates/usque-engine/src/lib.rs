@@ -55,6 +55,7 @@ mod continuous_connection;
 #[cfg(any(target_os = "macos", test))]
 mod data_plane_slot;
 mod legacy_auxiliary;
+mod region_cover;
 #[cfg(any(target_os = "macos", test))]
 use data_plane_slot::DataPlaneSlot;
 #[cfg(not(any(target_os = "macos", test)))]
@@ -1483,6 +1484,11 @@ impl ControlService {
             control_request::Payload::FirefoxRegion(request) => {
                 Ok(control_response::Payload::FirefoxRegion(
                     Box::pin(self.firefox_region_command(request)).await?,
+                ))
+            }
+            control_request::Payload::RegionCover(request) => {
+                Ok(control_response::Payload::RegionCover(
+                    Box::pin(self.region_cover_command(request)).await?,
                 ))
             }
             control_request::Payload::WarpWireguard(request) => {
@@ -4339,6 +4345,11 @@ impl ControlService {
         }
         usque_core::chain_exit::store::clear_library(&self.profile_dir)
             .map_err(ControlServiceError::configuration)?;
+        usque_core::exit_region::cover::RegionCoverStore::new(&self.profile_dir)
+            .clear_all()
+            .map_err(|_| {
+                ControlServiceError::InvalidRequest("REGION_COVER_STORAGE_FAILED".into())
+            })?;
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || store.clear_downloads_and_backup())
             .await
@@ -7099,6 +7110,31 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
                         usque_core::ConfigError::InvalidExitRegion,
                     ));
                 }
+                let carrier = match v1::RegionCarrierMode::try_from(r.carrier).map_err(|_| {
+                    ControlServiceError::configuration(usque_core::ConfigError::InvalidExitRegion)
+                })? {
+                    v1::RegionCarrierMode::Unspecified | v1::RegionCarrierMode::DirectUdp => {
+                        usque_core::exit_region::RegionCarrierMode::DirectUdp
+                    }
+                    v1::RegionCarrierMode::AutoH2Fallback => {
+                        usque_core::exit_region::RegionCarrierMode::AutoH2Fallback
+                    }
+                    v1::RegionCarrierMode::H2Relay => {
+                        usque_core::exit_region::RegionCarrierMode::H2Relay
+                    }
+                };
+                let grease_probes = u8::try_from(r.grease_probes).map_err(|_| {
+                    ControlServiceError::configuration(usque_core::ConfigError::InvalidExitRegion)
+                })?;
+                let cover_id = if r.cover_id.is_empty() {
+                    None
+                } else {
+                    Some(Uuid::parse_str(&r.cover_id).map_err(|_| {
+                        ControlServiceError::configuration(
+                            usque_core::ConfigError::InvalidExitRegion,
+                        )
+                    })?)
+                };
                 let region = usque_core::exit_region::ExitRegionSettings {
                     strict: r.strict,
                     enabled: r.enabled,
@@ -7106,6 +7142,10 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
                     node: vpngate::settings_from_proto(r.node)?.selection,
                     custom: r.custom.map(chain_exit::settings_from_proto).transpose()?,
                     direct: r.direct,
+                    carrier,
+                    near_edge_pin: !r.disable_near_edge_pin,
+                    grease_probes,
+                    cover_id,
                 };
                 region
                     .validate()
@@ -7278,6 +7318,20 @@ pub(crate) fn profile_to_proto(profile: &Profile) -> v1::Profile {
                 }),
                 custom: r.custom.as_ref().map(chain_exit::settings_to_proto),
                 direct: r.direct,
+                carrier: match r.carrier {
+                    usque_core::exit_region::RegionCarrierMode::DirectUdp => {
+                        v1::RegionCarrierMode::DirectUdp as i32
+                    }
+                    usque_core::exit_region::RegionCarrierMode::AutoH2Fallback => {
+                        v1::RegionCarrierMode::AutoH2Fallback as i32
+                    }
+                    usque_core::exit_region::RegionCarrierMode::H2Relay => {
+                        v1::RegionCarrierMode::H2Relay as i32
+                    }
+                },
+                disable_near_edge_pin: !r.near_edge_pin,
+                grease_probes: u32::from(r.grease_probes),
+                cover_id: r.cover_id.map_or_else(String::new, |id| id.to_string()),
             }),
         id: profile.id.to_string(),
         name: profile.name.clone(),
@@ -7591,6 +7645,7 @@ fn current_capabilities() -> v1::Capabilities {
         group_runtime: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         group_preconnect: cfg!(any(windows, target_os = "linux", target_os = "macos")),
         firefox_ip_protection: cfg!(any(windows, target_os = "linux", target_os = "macos")),
+        exit_region_restricted_network: true,
         live_ads_rules: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         chain_openvpn_multi_endpoint: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         vpn_gate_tcp: true,
@@ -7690,6 +7745,7 @@ fn region_to_proto(region: &usque_transport::RegionProgress) -> v1::RegionStatus
         retry_at_unix_ms: region.recovery.retry_at_unix_ms,
         refreshing: region.recovery.gate_refresh == "refreshing"
             || region.recovery.proton_refresh == "refreshing",
+        via_h2_relay: region.via_h2_relay,
     }
 }
 

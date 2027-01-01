@@ -198,6 +198,7 @@ internal object NetworkQualityFields {
             "zero_trust_private_network",
             "mesh_inbound",
             "exit_region",
+            "exit_region_restricted_network",
             "group_routing",
             "group_runtime",
             "group_preconnect",

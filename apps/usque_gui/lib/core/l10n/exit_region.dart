@@ -105,6 +105,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Temporary servers open WARP in the chosen country, then WARP connects directly. If the exit is in another country, Usque tries the next server and stops when none is left. Existing routing rules still apply.",
     'region_mode_manual_hint':
         "Advanced: always use one temporary server to open WARP, without choosing a country. Only the server's location at setup is shown; the final WARP exit may be elsewhere.",
+    'region_h2_warp': "Cloudflare WARP via HTTP/2",
+    'region_network_section': "Restricted network & optimization",
+    'region_network_hint':
+        "Tune carrier fallback, near-edge routing, and optional pre-migration warm-up for restrictive networks.",
+    'region_carrier_title': "Connection carrier",
+    'region_carrier_direct': "Direct UDP",
+    'region_carrier_auto_h2': "Auto HTTP/2 fallback",
+    'region_carrier_h2_relay': "HTTP/2 relay",
+    'region_carrier_direct_hint':
+        "Migrates WARP onto direct UDP after setup. Setup tunnel still falls back to HTTP/2 if needed.",
+    'region_carrier_auto_h2_hint':
+        "Prefers direct UDP and automatically switches to an HTTP/2-carried WARP path when direct UDP fails.",
+    'region_carrier_h2_relay_hint':
+        "Never sends direct UDP. Carries the regional WARP session over an HTTP/2 WARP underlay (slightly higher latency, 1280 B MTU).",
+    'region_near_edge_pin': "Near-edge routing acceleration",
+    'region_near_edge_pin_hint':
+        "Anchors the direct-UDP handshake to your nearest Cloudflare edge while keeping the selected exit country. Falls back automatically if unsupported.",
+    'region_near_edge_h2_note':
+        "Managed automatically by the HTTP/2 relay anchor.",
+    'region_grease_probes': "Pre-migration GREASE probes",
+    'region_grease_probes_hint':
+        "Sends QUIC GREASE Version Negotiation probes on the direct UDP socket before switching (0–16).",
+    'region_cover_title': "Pre-migration cover packet file",
+    'region_cover_none': "None imported",
+    'region_cover_import': "Import .hex / .bin",
+    'region_cover_remove': "Remove",
+    'region_cover_summary': "{packets} pkts · {ms} ms",
+    'region_cover_error':
+        "Could not import this cover file. Check that it is a valid .hex or .bin file within 64 KiB and 5 seconds.",
+    'region_h2_notice':
+        "Traffic will be carried over an HTTP/2 WARP underlay instead of direct UDP.",
   },
   'zh_CN': {
     'region_strict': "核验国家或地区后才放行 WARP 流量",
@@ -193,6 +224,33 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         '借助辅助节点在所选国家建立 WARP 连接，随后直连。出口不在所选国家时自动切换到下一个节点，全部不符则停止连接。现有分流规则继续生效。',
     'region_mode_manual_hint':
         "高级：固定用一个辅助节点建立 WARP 连接，不指定国家。只显示建连时节点的实测地区，最终出口可能位于其他地区。",
+    'region_h2_warp': "经 HTTP/2 连接 Cloudflare WARP",
+    'region_network_section': "受限网络与连接优化",
+    'region_network_hint': "针对受限网络调整回退承载方式、就近边缘加速及可选迁移前预热。",
+    'region_carrier_title': "连接承载方式",
+    'region_carrier_direct': "直连 UDP",
+    'region_carrier_auto_h2': "自动回退 HTTP/2",
+    'region_carrier_h2_relay': "始终 HTTP/2 中继",
+    'region_carrier_direct_hint': "建立后迁移到直连 UDP；引导隧道在 UDP 受阻时仍会自动回退到 HTTP/2。",
+    'region_carrier_auto_h2_hint':
+        "优先使用直连 UDP；当直连 UDP 不通或迁移失败时，自动切换为经 HTTP/2 承载的 WARP 路径。",
+    'region_carrier_h2_relay_hint':
+        "全程零直连 UDP，经 HTTP/2 WARP 底层承载目标地区会话（延迟略高，内层 MTU 1280 字节）。",
+    'region_near_edge_pin': "就近边缘接入加速",
+    'region_near_edge_pin_hint':
+        "保持目标国出口的同时将直连 UDP 握手锚定到就近 Cloudflare 边缘节点，遇不支持时自动回退。",
+    'region_near_edge_h2_note': "HTTP/2 中继模式下自动锁定中继节点，无需单独配置。",
+    'region_grease_probes': "迁移前 GREASE 探测",
+    'region_grease_probes_hint':
+        "切回直连 UDP 前在目标 4 元组发送 QUIC GREASE 版本协商探测包（0–16 次）。",
+    'region_cover_title': "迁移前掩护数据包",
+    'region_cover_none': "未导入",
+    'region_cover_import': "导入 .hex / .bin",
+    'region_cover_remove': "清除",
+    'region_cover_summary': "{packets} 个包 · {ms} ms",
+    'region_cover_error':
+        "无法导入该掩护包文件。请确认为有效的 .hex 或 .bin 文件，大小不超过 64 KiB 且总重放时长不超过 5 秒。",
+    'region_h2_notice': "流量将通过 HTTP/2 WARP 底层中继承载，而非直连 UDP。",
   },
   'zh_TW': {
     'region_strict': "確認國家或地區後才允許 WARP 流量",
@@ -281,6 +339,33 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         '透過輔助節點在所選國家建立 WARP 連線，隨後直連。出口不在所選國家時自動切換到下一個節點，全部不符則停止連線。現有分流規則繼續生效。',
     'region_mode_manual_hint':
         "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
+    'region_h2_warp': "經 HTTP/2 連線 Cloudflare WARP",
+    'region_network_section': "受限網路與連線最佳化",
+    'region_network_hint': "針對受限網路調整回退承載方式、就近邊緣加速及選用遷移前預熱。",
+    'region_carrier_title': "連線承載方式",
+    'region_carrier_direct': "直連 UDP",
+    'region_carrier_auto_h2': "自動回退 HTTP/2",
+    'region_carrier_h2_relay': "始終 HTTP/2 中繼",
+    'region_carrier_direct_hint': "建立後遷移到直連 UDP；引導通道在 UDP 受阻時仍會自動回退至 HTTP/2。",
+    'region_carrier_auto_h2_hint':
+        "優先使用直連 UDP；當直連 UDP 不通或遷移失敗時，自動切換為經 HTTP/2 承載的 WARP 路徑。",
+    'region_carrier_h2_relay_hint':
+        "全程零直連 UDP，經 HTTP/2 WARP 底層承載目標地區工作階段（延遲略高，內層 MTU 1280 位元組）。",
+    'region_near_edge_pin': "就近邊緣接入加速",
+    'region_near_edge_pin_hint':
+        "保持目標國出口的同時將直連 UDP 交握錨定至就近 Cloudflare 邊緣節點，不支援時自動回退。",
+    'region_near_edge_h2_note': "HTTP/2 中繼模式下由中繼錨點自動管理。",
+    'region_grease_probes': "遷移前 GREASE 探測",
+    'region_grease_probes_hint':
+        "切回直連 UDP 前在目標 UDP 連線發送 QUIC GREASE 版本協商探測封包（0–16 次）。",
+    'region_cover_title': "遷移前掩護封包檔案",
+    'region_cover_none': "尚未匯入",
+    'region_cover_import': "匯入 .hex / .bin",
+    'region_cover_remove': "移除",
+    'region_cover_summary': "{packets} 個封包 · {ms} ms",
+    'region_cover_error':
+        "無法匯入此掩護封包檔案。請確認為有效的 .hex 或 .bin 檔案，大小不超過 64 KiB 且總重播時間不超過 5 秒。",
+    'region_h2_notice': "流量將透過 HTTP/2 WARP 底層中繼承載，而非直連 UDP。",
   },
   'zh_HK': {
     'region_strict': "確認國家或地區後才允許 WARP 流量",
@@ -369,6 +454,33 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         '經輔助節點在所選國家建立 WARP 連線，隨後直連。出口不在所選國家時自動切換到下一個節點，全部不符則停止連線。現有分流規則繼續生效。',
     'region_mode_manual_hint':
         "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
+    'region_h2_warp': "經 HTTP/2 連線 Cloudflare WARP",
+    'region_network_section': "受限網絡與連線優化",
+    'region_network_hint': "針對受限網絡調整回退承載方式、就近邊緣加速及可選遷移前預熱。",
+    'region_carrier_title': "連線承載方式",
+    'region_carrier_direct': "直連 UDP",
+    'region_carrier_auto_h2': "自動回退 HTTP/2",
+    'region_carrier_h2_relay': "始終 HTTP/2 中繼",
+    'region_carrier_direct_hint': "建立後遷移到直連 UDP；引導通道在 UDP 受阻時仍會自動回退至 HTTP/2。",
+    'region_carrier_auto_h2_hint':
+        "優先使用直連 UDP；當直連 UDP 不通或遷移失敗時，自動切換為經 HTTP/2 承載的 WARP 路徑。",
+    'region_carrier_h2_relay_hint':
+        "全程零直連 UDP，經 HTTP/2 WARP 底層承載目標地區工作階段（延遲略高，內層 MTU 1280 位元組）。",
+    'region_near_edge_pin': "就近邊緣接入加速",
+    'region_near_edge_pin_hint':
+        "保持目標國出口的同時將直連 UDP 握手錨定至就近 Cloudflare 邊緣節點，不支援時自動回退。",
+    'region_near_edge_h2_note': "HTTP/2 中繼模式下由中繼錨點自動管理。",
+    'region_grease_probes': "遷移前 GREASE 探測",
+    'region_grease_probes_hint':
+        "切回直連 UDP 前在目標 UDP 連線發送 QUIC GREASE 版本協商探測封包（0–16 次）。",
+    'region_cover_title': "遷移前掩護封包檔案",
+    'region_cover_none': "尚未匯入",
+    'region_cover_import': "匯入 .hex / .bin",
+    'region_cover_remove': "移除",
+    'region_cover_summary': "{packets} 個封包 · {ms} ms",
+    'region_cover_error':
+        "無法匯入此掩護封包檔案。請確認為有效的 .hex 或 .bin 檔案，大小不超過 64 KiB 且總重播時間不超過 5 秒。",
+    'region_h2_notice': "流量將透過 HTTP/2 WARP 底層中繼承載，而非直連 UDP。",
   },
   'ja': {
     'region_strict': "国の確認後にのみ WARP 通信を許可",
@@ -465,6 +577,35 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "一時サーバーを使って選んだ国で WARP 接続を開き、その後は直接接続します。出口が別の国の場合は次のサーバーを試し、残りがなければ接続を停止します。既存のルーティング規則は維持されます。",
     'region_mode_manual_hint':
         "詳細設定：国を選ばず、特定の一時サーバーで WARP 接続を開きます。表示されるのは接続時に確認したサーバーの地域のみで、最終的な出口は別の地域になる場合があります。",
+    'region_h2_warp': "HTTP/2 経由の Cloudflare WARP",
+    'region_network_section': "制限ネットワークと接続最適化",
+    'region_network_hint':
+        "制限されたネットワーク向けにキャリアのフォールバック、近接エッジ最適化、移行前ウォームアップを調整します。",
+    'region_carrier_title': "接続キャリア",
+    'region_carrier_direct': "直接 UDP",
+    'region_carrier_auto_h2': "HTTP/2 自動フォールバック",
+    'region_carrier_h2_relay': "HTTP/2 リレー",
+    'region_carrier_direct_hint':
+        "確立後に直接 UDP へ移行します。準備トンネルは必要に応じて HTTP/2 にフォールバックします。",
+    'region_carrier_auto_h2_hint':
+        "直接 UDP を優先し、利用できない場合や移行に失敗した場合は自動で HTTP/2 経由の WARP に切り替えます。",
+    'region_carrier_h2_relay_hint':
+        "直接 UDP を一切使用せず、HTTP/2 WARP 経由で地域セッションを運びます（遅延はやや増加、MTU 1280 B）。",
+    'region_near_edge_pin': "近接エッジ経路の高速化",
+    'region_near_edge_pin_hint':
+        "選択した出口国を維持したまま直接 UDP ハンドシェイクを最寄りの Cloudflare エッジに固定します。非対応時は自動で戻ります。",
+    'region_near_edge_h2_note': "HTTP/2 リレーアンカーによって自動管理されます。",
+    'region_grease_probes': "移行前 GREASE プローブ",
+    'region_grease_probes_hint':
+        "直接 UDP へ切り替える前に QUIC GREASE バージョンネゴシエーションプローブを送信します（0–16）。",
+    'region_cover_title': "移行前カバーパケットファイル",
+    'region_cover_none': "未インポート",
+    'region_cover_import': ".hex / .bin をインポート",
+    'region_cover_remove': "削除",
+    'region_cover_summary': "{packets} パケット · {ms} ms",
+    'region_cover_error':
+        "カバーファイルをインポートできませんでした。64 KiB・5 秒以内の有効な .hex または .bin ファイルか確認してください。",
+    'region_h2_notice': "通信は直接 UDP ではなく HTTP/2 WARP アンダーレイ経由で運ばれます。",
   },
   'ko': {
     'region_strict': "국가 확인 후에만 WARP 트래픽 허용",
@@ -560,6 +701,35 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "임시 서버로 선택한 국가에서 WARP 연결을 연 뒤 직접 연결합니다. 출구가 다른 국가이면 다음 서버를 시도하고, 남은 서버가 없으면 연결을 중지합니다. 기존 라우팅 규칙은 유지됩니다.",
     'region_mode_manual_hint':
         "고급: 국가를 지정하지 않고 특정 임시 서버 하나로 WARP 연결을 엽니다. 연결 시 측정한 서버 위치만 표시되며 최종 출구는 다를 수 있습니다.",
+    'region_h2_warp': "HTTP/2 경유 Cloudflare WARP",
+    'region_network_section': "제한된 네트워크 및 연결 최적화",
+    'region_network_hint':
+        "제한된 네트워크에 맞게 전송 폴백, 근접 엣지 라우팅 및 선택적 전환 전 워밍업을 조정합니다.",
+    'region_carrier_title': "연결 전송 방식",
+    'region_carrier_direct': "직접 UDP",
+    'region_carrier_auto_h2': "HTTP/2 자동 폴백",
+    'region_carrier_h2_relay': "HTTP/2 릴레이",
+    'region_carrier_direct_hint':
+        "연결 후 직접 UDP로 전환합니다. 설정 터널은 필요 시 HTTP/2로 폴백합니다.",
+    'region_carrier_auto_h2_hint':
+        "직접 UDP를 우선 사용하며 실패 시 자동으로 HTTP/2 기반 WARP 경로로 전환합니다.",
+    'region_carrier_h2_relay_hint':
+        "직접 UDP를 전혀 보내지 않고 HTTP/2 WARP 언더레이로 지역 세션을 전달합니다(지연 소폭 증가, MTU 1280 B).",
+    'region_near_edge_pin': "근접 엣지 라우팅 가속",
+    'region_near_edge_pin_hint':
+        "선택한 출구 국가를 유지하면서 직접 UDP 핸드셰이크를 가장 가까운 Cloudflare 엣지에 고정합니다. 미지원 시 자동 복구됩니다.",
+    'region_near_edge_h2_note': "HTTP/2 릴레이 앵커에서 자동으로 관리됩니다.",
+    'region_grease_probes': "전환 전 GREASE 프로브",
+    'region_grease_probes_hint':
+        "직접 UDP로 전환하기 전에 QUIC GREASE 버전 협상 프로브를 전송합니다(0–16).",
+    'region_cover_title': "전환 전 커버 패킷 파일",
+    'region_cover_none': "가져온 파일 없음",
+    'region_cover_import': ".hex / .bin 가져오기",
+    'region_cover_remove': "제거",
+    'region_cover_summary': "{packets}개 패킷 · {ms} ms",
+    'region_cover_error':
+        "커버 파일을 가져올 수 없습니다. 64 KiB 및 5초 이내의 유효한 .hex 또는 .bin 파일인지 확인하세요.",
+    'region_h2_notice': "트래픽이 직접 UDP 대신 HTTP/2 WARP 언더레이를 통해 전달됩니다.",
   },
   'es': {
     'region_strict': "Verificar el país antes de permitir tráfico WARP",
@@ -668,6 +838,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Unos servidores temporales abren WARP en el país elegido y después WARP se conecta directamente. Si la salida está en otro país, Usque prueba el siguiente servidor y se detiene cuando no queda ninguno. Las reglas de enrutamiento existentes se mantienen.",
     'region_mode_manual_hint':
         "Avanzado: usa siempre un servidor temporal para abrir WARP, sin elegir país. Solo se muestra la ubicación del servidor durante la conexión; la salida final de WARP puede estar en otro lugar.",
+    'region_h2_warp': "Cloudflare WARP mediante HTTP/2",
+    'region_network_section': "Red restringida y optimización",
+    'region_network_hint':
+        "Ajusta el respaldo de transporte, el enrutamiento cercano y el calentamiento opcional previo a la migración en redes restrictivas.",
+    'region_carrier_title': "Transporte de conexión",
+    'region_carrier_direct': "UDP directo",
+    'region_carrier_auto_h2': "Respaldo automático HTTP/2",
+    'region_carrier_h2_relay': "Retransmisión HTTP/2",
+    'region_carrier_direct_hint':
+        "Migra WARP a UDP directo tras la configuración. El túnel de inicio aún recurre a HTTP/2 si es necesario.",
+    'region_carrier_auto_h2_hint':
+        "Prefiere UDP directo y cambia automáticamente a WARP sobre HTTP/2 cuando UDP directo falla.",
+    'region_carrier_h2_relay_hint':
+        "Nunca envía UDP directo. Transporta la sesión regional sobre una base WARP HTTP/2 (latencia algo mayor, MTU 1280 B).",
+    'region_near_edge_pin': "Aceleración de borde cercano",
+    'region_near_edge_pin_hint':
+        "Ancla el intercambio UDP directo al borde de Cloudflare más cercano manteniendo el país de salida. Revierte automáticamente si no es compatible.",
+    'region_near_edge_h2_note':
+        "Gestionado automáticamente por el anclaje de retransmisión HTTP/2.",
+    'region_grease_probes': "Sondas GREASE previas a la migración",
+    'region_grease_probes_hint':
+        "Envía sondas QUIC GREASE de negociación de versión por el socket UDP directo antes de cambiar (0–16).",
+    'region_cover_title': "Archivo de paquetes de cobertura",
+    'region_cover_none': "Ninguno importado",
+    'region_cover_import': "Importar .hex / .bin",
+    'region_cover_remove': "Quitar",
+    'region_cover_summary': "{packets} paq. · {ms} ms",
+    'region_cover_error':
+        "No se pudo importar el archivo de cobertura. Comprueba que sea un .hex o .bin válido de hasta 64 KiB y 5 segundos.",
+    'region_h2_notice':
+        "El tráfico viajará sobre una base WARP HTTP/2 en lugar de UDP directo.",
   },
   'pt': {
     'region_strict': "Verificar o país antes de permitir tráfego WARP",
@@ -776,6 +977,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Servidores temporários abrem o WARP no país escolhido e depois o WARP se conecta diretamente. Se a saída for em outro país, o Usque tenta o próximo servidor e para quando não houver mais nenhum. As regras de roteamento existentes continuam valendo.",
     'region_mode_manual_hint':
         "Avançado: sempre usa um servidor temporário para abrir o WARP, sem escolher país. Só a localização do servidor na conexão é exibida; a saída final do WARP pode estar em outro lugar.",
+    'region_h2_warp': "Cloudflare WARP por HTTP/2",
+    'region_network_section': "Rede restrita e otimização",
+    'region_network_hint':
+        "Ajuste o fallback de transporte, o roteamento de borda próxima e o aquecimento opcional antes da migração para redes restritivas.",
+    'region_carrier_title': "Transporte da conexão",
+    'region_carrier_direct': "UDP direto",
+    'region_carrier_auto_h2': "Fallback automático HTTP/2",
+    'region_carrier_h2_relay': "Retransmissão HTTP/2",
+    'region_carrier_direct_hint':
+        "Migra o WARP para UDP direto após o preparo. O túnel inicial ainda usa HTTP/2 se necessário.",
+    'region_carrier_auto_h2_hint':
+        "Prefere UDP direto e alterna automaticamente para WARP sobre HTTP/2 quando o UDP direto falha.",
+    'region_carrier_h2_relay_hint':
+        "Nunca envia UDP direto. Conduz a sessão regional por uma base WARP HTTP/2 (latência ligeiramente maior, MTU 1280 B).",
+    'region_near_edge_pin': "Aceleração de borda próxima",
+    'region_near_edge_pin_hint':
+        "Fixa o handshake UDP direto na borda Cloudflare mais próxima mantendo o país de saída. Reverte automaticamente se não suportado.",
+    'region_near_edge_h2_note':
+        "Gerenciado automaticamente pela âncora de retransmissão HTTP/2.",
+    'region_grease_probes': "Sondas GREASE pré-migração",
+    'region_grease_probes_hint':
+        "Envia sondas QUIC GREASE de negociação de versão no socket UDP direto antes da troca (0–16).",
+    'region_cover_title': "Arquivo de pacotes de cobertura",
+    'region_cover_none': "Nenhum importado",
+    'region_cover_import': "Importar .hex / .bin",
+    'region_cover_remove': "Remover",
+    'region_cover_summary': "{packets} pcts · {ms} ms",
+    'region_cover_error':
+        "Não foi possível importar o arquivo de cobertura. Verifique se é um .hex ou .bin válido com até 64 KiB e 5 segundos.",
+    'region_h2_notice':
+        "O tráfego será transportado por uma base WARP HTTP/2 em vez de UDP direto.",
   },
   'fr': {
     'region_strict': "Vérifier le pays avant d’autoriser le trafic WARP",
@@ -884,6 +1116,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Des serveurs temporaires ouvrent WARP dans le pays choisi, puis WARP se connecte directement. Si la sortie se trouve dans un autre pays, Usque essaie le serveur suivant et s’arrête quand il n’en reste plus. Les règles de routage existantes restent appliquées.",
     'region_mode_manual_hint':
         "Avancé : utilise toujours un serveur temporaire pour ouvrir WARP, sans choisir de pays. Seule la position du serveur à la connexion est affichée ; la sortie WARP finale peut se trouver ailleurs.",
+    'region_h2_warp': "Cloudflare WARP par HTTP/2",
+    'region_network_section': "Réseau restreint et optimisation",
+    'region_network_hint':
+        "Ajustez le repli de transport, le routage de proximité et le préchauffage facultatif avant migration pour les réseaux restrictifs.",
+    'region_carrier_title': "Transport de connexion",
+    'region_carrier_direct': "UDP direct",
+    'region_carrier_auto_h2': "Repli automatique HTTP/2",
+    'region_carrier_h2_relay': "Relais HTTP/2",
+    'region_carrier_direct_hint':
+        "Migre WARP vers UDP direct après l’établissement. Le tunnel initial bascule encore sur HTTP/2 si nécessaire.",
+    'region_carrier_auto_h2_hint':
+        "Privilégie UDP direct et bascule automatiquement sur WARP via HTTP/2 en cas d’échec UDP.",
+    'region_carrier_h2_relay_hint':
+        "N’envoie jamais d’UDP direct. Transporte la session régionale via une couche WARP HTTP/2 (latence légèrement accrue, MTU 1280 o).",
+    'region_near_edge_pin': "Accélération par nœud proche",
+    'region_near_edge_pin_hint':
+        "Ancre la négociation UDP directe sur le point Cloudflare le plus proche tout en conservant le pays de sortie. Revient automatiquement en arrière si indisponible.",
+    'region_near_edge_h2_note':
+        "Géré automatiquement par l’ancre du relais HTTP/2.",
+    'region_grease_probes': "Sondes GREASE avant migration",
+    'region_grease_probes_hint':
+        "Envoie des sondes QUIC GREASE de négociation de version sur le socket UDP direct avant le basculement (0–16).",
+    'region_cover_title': "Fichier de paquets de couverture",
+    'region_cover_none': "Aucun fichier importé",
+    'region_cover_import': "Importer .hex / .bin",
+    'region_cover_remove': "Supprimer",
+    'region_cover_summary': "{packets} paquets · {ms} ms",
+    'region_cover_error':
+        "Impossible d’importer ce fichier. Vérifiez qu’il s’agit d’un fichier .hex ou .bin valide d’au plus 64 Kio et 5 secondes.",
+    'region_h2_notice':
+        "Le trafic passera par une couche WARP HTTP/2 au lieu d’UDP direct.",
   },
   'nl': {
     'region_strict':
@@ -995,6 +1258,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Tijdelijke servers openen WARP in het gekozen land, daarna verbindt WARP rechtstreeks. Ligt de uitgang in een ander land, dan probeert Usque de volgende server en stopt als er geen meer is. Bestaande routeringsregels blijven gelden.",
     'region_mode_manual_hint':
         "Geavanceerd: gebruikt altijd één tijdelijke server om WARP te openen, zonder land te kiezen. Alleen de locatie van de server bij het verbinden wordt getoond; de uiteindelijke WARP-uitgang kan elders liggen.",
+    'region_h2_warp': "Cloudflare WARP over HTTP/2",
+    'region_network_section': "Beperkt netwerk en optimalisatie",
+    'region_network_hint':
+        "Stel transport-fallback, nabije edge-routering en optionele opwarming vóór migratie in voor beperkte netwerken.",
+    'region_carrier_title': "Verbindingsdrager",
+    'region_carrier_direct': "Rechtstreeks UDP",
+    'region_carrier_auto_h2': "Automatische HTTP/2-fallback",
+    'region_carrier_h2_relay': "HTTP/2-relay",
+    'region_carrier_direct_hint':
+        "Migreert WARP na het opzetten naar direct UDP. De opzettunnel valt indien nodig nog terug op HTTP/2.",
+    'region_carrier_auto_h2_hint':
+        "Geeft voorkeur aan direct UDP en schakelt automatisch over op WARP via HTTP/2 wanneer direct UDP faalt.",
+    'region_carrier_h2_relay_hint':
+        "Verstuurt nooit direct UDP. Vervoert de regionale WARP-sessie over een HTTP/2 WARP-onderlaag (iets hogere latentie, 1280 B MTU).",
+    'region_near_edge_pin': "Nabije edge-versnelling",
+    'region_near_edge_pin_hint':
+        "Verankert de directe UDP-handshake bij de dichtstbijzijnde Cloudflare-edge terwijl het gekozen uitgangsland behouden blijft. Valt automatisch terug indien niet ondersteund.",
+    'region_near_edge_h2_note':
+        "Automatisch beheerd door het HTTP/2-relayanker.",
+    'region_grease_probes': "GREASE-probes vóór migratie",
+    'region_grease_probes_hint':
+        "Stuurt QUIC GREASE Version Negotiation-probes over de directe UDP-socket vóór het omschakelen (0–16).",
+    'region_cover_title': "Dekpakketbestand vóór migratie",
+    'region_cover_none': "Niets geïmporteerd",
+    'region_cover_import': ".hex / .bin importeren",
+    'region_cover_remove': "Verwijderen",
+    'region_cover_summary': "{packets} pakketten · {ms} ms",
+    'region_cover_error':
+        "Kan dit dekpakketbestand niet importeren. Controleer of het een geldig .hex- of .bin-bestand binnen 64 KiB en 5 seconden is.",
+    'region_h2_notice':
+        "Verkeer loopt via een HTTP/2 WARP-onderlaag in plaats van direct UDP.",
   },
   'tr': {
     'region_strict': "WARP trafiğine izin vermeden önce ülkeyi doğrula",
@@ -1103,6 +1397,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Geçici sunucular WARP'ı seçilen ülkede açar, ardından WARP doğrudan bağlanır. Çıkış başka bir ülkedeyse Usque sıradaki sunucuyu dener, sunucu kalmazsa durur. Mevcut yönlendirme kuralları geçerli kalır.",
     'region_mode_manual_hint':
         "Gelişmiş: Ülke seçmeden WARP'ı açmak için her zaman tek bir geçici sunucu kullanır. Yalnızca bağlantı sırasındaki sunucu konumu gösterilir; son WARP çıkışı başka yerde olabilir.",
+    'region_h2_warp': "HTTP/2 üzerinden Cloudflare WARP",
+    'region_network_section': "Kısıtlı ağ ve optimizasyon",
+    'region_network_hint':
+        "Kısıtlayıcı ağlar için taşıyıcı yedeğini, yakın uç yönlendirmesini ve isteğe bağlı geçiş öncesi ısıtmayı ayarlayın.",
+    'region_carrier_title': "Bağlantı taşıyıcısı",
+    'region_carrier_direct': "Doğrudan UDP",
+    'region_carrier_auto_h2': "Otomatik HTTP/2 yedeği",
+    'region_carrier_h2_relay': "HTTP/2 aktarımı",
+    'region_carrier_direct_hint':
+        "Kurulum sonrası WARP'ı doğrudan UDP'ye geçirir. Kurulum tüneli gerekirse yine HTTP/2'ye geçer.",
+    'region_carrier_auto_h2_hint':
+        "Doğrudan UDP'yi tercih eder; başarısız olduğunda otomatik olarak HTTP/2 üzerinden taşınan WARP yoluna geçer.",
+    'region_carrier_h2_relay_hint':
+        "Hiç doğrudan UDP göndermez. Bölgesel WARP oturumunu HTTP/2 WARP alt katmanı üzerinden taşır (biraz daha yüksek gecikme, 1280 B MTU).",
+    'region_near_edge_pin': "Yakın uç yönlendirme hızlandırması",
+    'region_near_edge_pin_hint':
+        "Seçili çıkış ülkesini korurken doğrudan UDP el sıkışmasını en yakın Cloudflare ucuna sabitler. Desteklenmezse otomatik geri döner.",
+    'region_near_edge_h2_note':
+        "HTTP/2 aktarım çıpası tarafından otomatik yönetilir.",
+    'region_grease_probes': "Geçiş öncesi GREASE yoklamaları",
+    'region_grease_probes_hint':
+        "Geçişten önce doğrudan UDP soketinde QUIC GREASE Sürüm Uzlaşması yoklamaları gönderir (0–16).",
+    'region_cover_title': "Geçiş öncesi örtü paketi dosyası",
+    'region_cover_none': "İçe aktarılan yok",
+    'region_cover_import': ".hex / .bin içe aktar",
+    'region_cover_remove': "Kaldır",
+    'region_cover_summary': "{packets} paket · {ms} ms",
+    'region_cover_error':
+        "Örtü dosyası içe aktarılamadı. 64 KiB ve 5 saniye sınırı içinde geçerli bir .hex veya .bin dosyası olduğunu doğrulayın.",
+    'region_h2_notice':
+        "Trafik doğrudan UDP yerine HTTP/2 WARP alt katmanı üzerinden taşınacaktır.",
   },
   'ru': {
     'region_strict': "Разрешать трафик WARP только после проверки страны",
@@ -1210,6 +1535,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Временные серверы открывают WARP в выбранной стране, затем WARP подключается напрямую. Если выход в другой стране, Usque пробует следующий сервер и останавливается, когда серверов не осталось. Действующие правила маршрутизации сохраняются.",
     'region_mode_manual_hint':
         "Расширенно: всегда использует один временный сервер для открытия WARP, без выбора страны. Показывается только местоположение сервера при подключении; итоговый выход WARP может быть в другом месте.",
+    'region_h2_warp': "Cloudflare WARP через HTTP/2",
+    'region_network_section': "Ограниченные сети и оптимизация",
+    'region_network_hint':
+        "Настройте резервный транспорт, привязку к ближайшему узлу и прогрев перед переключением для ограниченных сетей.",
+    'region_carrier_title': "Транспорт соединения",
+    'region_carrier_direct': "Прямой UDP",
+    'region_carrier_auto_h2': "Автопереход на HTTP/2",
+    'region_carrier_h2_relay': "Ретрансляция HTTP/2",
+    'region_carrier_direct_hint':
+        "После установки переводит WARP на прямой UDP. Вспомогательный туннель при необходимости всё равно переходит на HTTP/2.",
+    'region_carrier_auto_h2_hint':
+        "Предпочитает прямой UDP и автоматически переходит на WARP поверх HTTP/2 при сбое прямого UDP.",
+    'region_carrier_h2_relay_hint':
+        "Никогда не отправляет прямой UDP. Переносит региональную сессию WARP поверх HTTP/2 (немного выше задержка, MTU 1280 Б).",
+    'region_near_edge_pin': "Ускорение через ближайший узел",
+    'region_near_edge_pin_hint':
+        "Привязывает рукопожатие прямого UDP к ближайшему узлу Cloudflare при сохранении выбранной страны выхода. Автоматически откатывается при ошибке.",
+    'region_near_edge_h2_note':
+        "Автоматически управляется привязкой HTTP/2-ретрансляции.",
+    'region_grease_probes': "GREASE-зонды перед миграцией",
+    'region_grease_probes_hint':
+        "Отправляет пакеты согласования версии QUIC GREASE по прямому UDP-сокету перед переключением (0–16).",
+    'region_cover_title': "Файл маскирующих пакетов",
+    'region_cover_none': "Не импортирован",
+    'region_cover_import': "Импорт .hex / .bin",
+    'region_cover_remove': "Удалить",
+    'region_cover_summary': "{packets} пак. · {ms} мс",
+    'region_cover_error':
+        "Не удалось импортировать файл. Проверьте, что это корректный .hex или .bin до 64 КиБ и 5 секунд.",
+    'region_h2_notice':
+        "Трафик будет передаваться поверх HTTP/2 WARP вместо прямого UDP.",
   },
   'de': {
     'region_strict': "Land vor der Freigabe des WARP-Datenverkehrs prüfen",
@@ -1318,6 +1674,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Temporäre Server öffnen WARP im gewählten Land, danach verbindet sich WARP direkt. Liegt der Ausgang in einem anderen Land, versucht Usque den nächsten Server und stoppt, wenn keiner übrig ist. Bestehende Routing-Regeln gelten weiter.",
     'region_mode_manual_hint':
         "Erweitert: Öffnet WARP immer über einen bestimmten temporären Server, ohne Land. Angezeigt wird nur der Standort des Servers beim Verbindungsaufbau; der endgültige WARP-Ausgang kann woanders liegen.",
+    'region_h2_warp': "Cloudflare WARP über HTTP/2",
+    'region_network_section': "Eingeschränktes Netzwerk & Optimierung",
+    'region_network_hint':
+        "Träger-Fallback, nahe Edge-Anbindung und optionales Aufwärmen vor dem Wechsel für restriktive Netze anpassen.",
+    'region_carrier_title': "Verbindungsträger",
+    'region_carrier_direct': "Direktes UDP",
+    'region_carrier_auto_h2': "Automatischer HTTP/2-Fallback",
+    'region_carrier_h2_relay': "HTTP/2-Relay",
+    'region_carrier_direct_hint':
+        "Wechselt WARP nach dem Aufbau auf direktes UDP. Der Aufbautunnel nutzt bei Bedarf weiterhin HTTP/2.",
+    'region_carrier_auto_h2_hint':
+        "Bevorzugt direktes UDP und wechselt automatisch auf HTTP/2-getragenes WARP, wenn direktes UDP fehlschlägt.",
+    'region_carrier_h2_relay_hint':
+        "Sendet niemals direktes UDP. Trägt die regionale WARP-Sitzung über eine HTTP/2-WARP-Basis (etwas höhere Latenz, 1280 B MTU).",
+    'region_near_edge_pin': "Beschleunigung über nächsten Edge",
+    'region_near_edge_pin_hint':
+        "Verankert den direkten UDP-Handshake am nächsten Cloudflare-Edge und behält das gewählte Ausgabeland bei. Fällt bei Problemen automatisch zurück.",
+    'region_near_edge_h2_note':
+        "Wird automatisch vom HTTP/2-Relay-Anker verwaltet.",
+    'region_grease_probes': "GREASE-Probes vor Migration",
+    'region_grease_probes_hint':
+        "Sendet QUIC-GREASE-Versionsaushandlungen über den direkten UDP-Socket vor dem Wechsel (0–16).",
+    'region_cover_title': "Tarnpaket-Datei vor Migration",
+    'region_cover_none': "Keine importiert",
+    'region_cover_import': ".hex / .bin importieren",
+    'region_cover_remove': "Entfernen",
+    'region_cover_summary': "{packets} Pakete · {ms} ms",
+    'region_cover_error':
+        "Die Datei konnte nicht importiert werden. Prüfen Sie, ob es eine gültige .hex- oder .bin-Datei innerhalb von 64 KiB und 5 Sekunden ist.",
+    'region_h2_notice':
+        "Der Datenverkehr wird über eine HTTP/2-WARP-Basis statt über direktes UDP übertragen.",
   },
   'fa': {
     'region_strict': "ترافیک WARP فقط پس از تأیید کشور مجاز باشد",
@@ -1426,6 +1813,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "سرورهای موقت، WARP را در کشور انتخابی باز می‌کنند و سپس WARP مستقیم متصل می‌شود. اگر خروجی در کشور دیگری باشد، Usque سرور بعدی را امتحان می‌کند و اگر سروری نماند متوقف می‌شود. قوانین مسیریابی فعلی همچنان اعمال می‌شوند.",
     'region_mode_manual_hint':
         "پیشرفته: بدون انتخاب کشور، همیشه از یک سرور موقت برای باز کردن WARP استفاده می‌کند. فقط مکان سرور در زمان اتصال نمایش داده می‌شود؛ خروجی نهایی WARP ممکن است جای دیگری باشد.",
+    'region_h2_warp': "Cloudflare WARP از طریق HTTP/2",
+    'region_network_section': "شبکه محدود و بهینه‌سازی",
+    'region_network_hint':
+        "بازگشت حامل، مسیریابی لبه نزدیک و گرم‌سازی اختیاری پیش از انتقال را برای شبکه‌های محدود تنظیم کنید.",
+    'region_carrier_title': "حامل اتصال",
+    'region_carrier_direct': "UDP مستقیم",
+    'region_carrier_auto_h2': "بازگشت خودکار به HTTP/2",
+    'region_carrier_h2_relay': "رله HTTP/2",
+    'region_carrier_direct_hint':
+        "پس از برقراری، WARP به UDP مستقیم منتقل می‌شود. تونل راه‌اندازی در صورت نیاز همچنان به HTTP/2 بازمی‌گردد.",
+    'region_carrier_auto_h2_hint':
+        "UDP مستقیم را ترجیح می‌دهد و در صورت شکست، خودکار به مسیر WARP بر بستر HTTP/2 جابه‌جا می‌شود.",
+    'region_carrier_h2_relay_hint':
+        "هرگز UDP مستقیم ارسال نمی‌کند. نشست منطقه‌ای WARP را روی زیرلایه HTTP/2 حمل می‌کند (تأخیر کمی بیشتر، MTU 1280 بایت).",
+    'region_near_edge_pin': "شتاب‌دهی از نزدیک‌ترین لبه",
+    'region_near_edge_pin_hint':
+        "دست‌دادن UDP مستقیم را ضمن حفظ کشور خروجی به نزدیک‌ترین لبه Cloudflare متصل می‌کند و در صورت پشتیبانی‌نشدن خودکار برمی‌گردد.",
+    'region_near_edge_h2_note':
+        "به‌طور خودکار توسط لنگر رله HTTP/2 مدیریت می‌شود.",
+    'region_grease_probes': "کاوش‌های GREASE پیش از انتقال",
+    'region_grease_probes_hint':
+        "پیش از جابه‌جایی، بسته‌های مذاکره نسخه QUIC GREASE روی سوکت UDP مستقیم ارسال می‌کند (۰ تا ۱۶).",
+    'region_cover_title': "فایل بسته‌های پوششی پیش از انتقال",
+    'region_cover_none': "فایلی وارد نشده است",
+    'region_cover_import': "وارد کردن .hex / .bin",
+    'region_cover_remove': "حذف",
+    'region_cover_summary': "{packets} بسته · {ms} ms",
+    'region_cover_error':
+        "وارد کردن این فایل ممکن نشد. مطمئن شوید فایل .hex یا .bin معتبر تا سقف ۶۴ کیلوبایت و ۵ ثانیه باشد.",
+    'region_h2_notice':
+        "ترافیک به‌جای UDP مستقیم از طریق زیرلایه HTTP/2 WARP منتقل خواهد شد.",
   },
   'ar': {
     'region_strict': "التحقق من البلد قبل السماح بحركة WARP",
@@ -1531,6 +1949,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'تفتح خوادم مؤقتة اتصال WARP في البلد المختار، ثم يتصل WARP مباشرة. إذا كان المخرج في بلد آخر، يجرّب Usque الخادم التالي ويتوقف عند نفاد الخوادم. تبقى قواعد التوجيه الحالية سارية.',
     'region_mode_manual_hint':
         'متقدم: يستخدم دائمًا خادمًا مؤقتًا واحدًا لفتح WARP دون اختيار بلد. يُعرض موقع الخادم عند الاتصال فقط، وقد يكون مخرج WARP النهائي في مكان آخر.',
+    'region_h2_warp': 'Cloudflare WARP عبر HTTP/2',
+    'region_network_section': 'الشبكات المقيدة والتحسين',
+    'region_network_hint':
+        'اضبط التحول الاحتياطي للنقل وتوجيه الحافة القريبة والتهيئة الاختيارية قبل الانتقال في الشبكات المقيدة.',
+    'region_carrier_title': 'ناقل الاتصال',
+    'region_carrier_direct': 'UDP مباشر',
+    'region_carrier_auto_h2': 'تحول تلقائي إلى HTTP/2',
+    'region_carrier_h2_relay': 'ترحيل HTTP/2',
+    'region_carrier_direct_hint':
+        'ينقل WARP إلى UDP مباشر بعد الإعداد. يظل نفق الإعداد يتحول إلى HTTP/2 عند الحاجة.',
+    'region_carrier_auto_h2_hint':
+        'يفضل UDP المباشر ويتحول تلقائيًا إلى مسار WARP عبر HTTP/2 عند تعذر UDP المباشر.',
+    'region_carrier_h2_relay_hint':
+        'لا يرسل UDP مباشر أبدًا. يحمل الجلسة الإقليمية عبر طبقة WARP HTTP/2 (زمن استجابة أعلى قليلًا، MTU 1280 بايت).',
+    'region_near_edge_pin': 'تسريع عبر أقرب حافة',
+    'region_near_edge_pin_hint':
+        'يربط مصافحة UDP المباشرة بأقرب حافة لـ Cloudflare مع الحفاظ على بلد الخروج المحدد، ويعود تلقائيًا إذا لم يكن مدعومًا.',
+    'region_near_edge_h2_note':
+        'تتم إدارته تلقائيًا بواسطة مرتكز ترحيل HTTP/2.',
+    'region_grease_probes': 'فحوصات GREASE قبل الانتقال',
+    'region_grease_probes_hint':
+        'يرسل حزم تفاوض إصدار QUIC GREASE عبر مقبس UDP المباشر قبل التبديل (0–16).',
+    'region_cover_title': 'ملف حزم التغطية قبل الانتقال',
+    'region_cover_none': 'لم يتم الاستيراد',
+    'region_cover_import': 'استيراد .hex / .bin',
+    'region_cover_remove': 'إزالة',
+    'region_cover_summary': '{packets} حزم · {ms} مللي ثانية',
+    'region_cover_error':
+        'تعذر استيراد ملف التغطية. تأكد من أنه ملف .hex أو .bin صالح بحد أقصى 64 كيلوبايت و5 ثوانٍ.',
+    'region_h2_notice':
+        'سيتم نقل الحركة عبر طبقة WARP HTTP/2 بدلًا من UDP المباشر.',
   },
   'id': {
     'region_strict': "Verifikasi negara sebelum mengizinkan lalu lintas WARP",
@@ -1640,6 +2089,36 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'Server sementara membuka WARP di negara pilihan, lalu WARP terhubung langsung. Jika pintu keluar berada di negara lain, Usque mencoba server berikutnya dan berhenti jika tidak ada lagi. Aturan perutean yang ada tetap berlaku.',
     'region_mode_manual_hint':
         'Lanjutan: selalu memakai satu server sementara untuk membuka WARP, tanpa memilih negara. Hanya lokasi server saat terhubung yang ditampilkan; pintu keluar WARP akhir bisa berada di tempat lain.',
+    'region_h2_warp': 'Cloudflare WARP melalui HTTP/2',
+    'region_network_section': 'Jaringan terbatas & optimasi',
+    'region_network_hint':
+        'Atur cadangan pembawa, perutean tepi terdekat, dan pemanasan opsional sebelum migrasi untuk jaringan terbatas.',
+    'region_carrier_title': 'Pembawa koneksi',
+    'region_carrier_direct': 'UDP langsung',
+    'region_carrier_auto_h2': 'Cadangan HTTP/2 otomatis',
+    'region_carrier_h2_relay': 'Relai HTTP/2',
+    'region_carrier_direct_hint':
+        'Memigrasikan WARP ke UDP langsung setelah penyiapan. Terowongan penyiapan tetap beralih ke HTTP/2 bila perlu.',
+    'region_carrier_auto_h2_hint':
+        'Mengutamakan UDP langsung dan otomatis beralih ke jalur WARP melalui HTTP/2 saat UDP langsung gagal.',
+    'region_carrier_h2_relay_hint':
+        'Tidak pernah mengirim UDP langsung. Membawa sesi regional melalui lapisan WARP HTTP/2 (latensi sedikit lebih tinggi, MTU 1280 B).',
+    'region_near_edge_pin': 'Akselerasi tepi terdekat',
+    'region_near_edge_pin_hint':
+        'Menambatkan jabat tangan UDP langsung ke tepi Cloudflare terdekat sambil menjaga negara keluar yang dipilih. Otomatis kembali jika tidak didukung.',
+    'region_near_edge_h2_note': 'Dikelola otomatis oleh jangkar relai HTTP/2.',
+    'region_grease_probes': 'Probe GREASE pra-migrasi',
+    'region_grease_probes_hint':
+        'Mengirim probe negosiasi versi QUIC GREASE pada soket UDP langsung sebelum beralih (0–16).',
+    'region_cover_title': 'Berkas paket samaran pra-migrasi',
+    'region_cover_none': 'Belum diimpor',
+    'region_cover_import': 'Impor .hex / .bin',
+    'region_cover_remove': 'Hapus',
+    'region_cover_summary': '{packets} pkt · {ms} ms',
+    'region_cover_error':
+        'Gagal mengimpor berkas samaran. Pastikan berkas .hex atau .bin valid maksimal 64 KiB dan 5 detik.',
+    'region_h2_notice':
+        'Lalu lintas akan dibawa melalui lapisan WARP HTTP/2 alih-alih UDP langsung.',
   },
   'it': {
     'region_strict': "Verifica il paese prima di consentire il traffico WARP",
@@ -1748,6 +2227,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Server temporanei aprono WARP nel paese scelto, poi WARP si connette direttamente. Se l’uscita è in un altro paese, Usque prova il server successivo e si ferma quando non ne restano. Le regole di instradamento esistenti restano valide.",
     'region_mode_manual_hint':
         "Avanzato: usa sempre un server temporaneo per aprire WARP, senza scegliere un paese. Viene mostrata solo la posizione del server durante la connessione; l’uscita WARP finale può trovarsi altrove.",
+    'region_h2_warp': "Cloudflare WARP tramite HTTP/2",
+    'region_network_section': "Rete limitata e ottimizzazione",
+    'region_network_hint':
+        "Regola il fallback del trasporto, il routing edge vicino e il riscaldamento opzionale pre-migrazione per reti restrittive.",
+    'region_carrier_title': "Trasporto connessione",
+    'region_carrier_direct': "UDP diretto",
+    'region_carrier_auto_h2': "Fallback automatico HTTP/2",
+    'region_carrier_h2_relay': "Relay HTTP/2",
+    'region_carrier_direct_hint':
+        "Migra WARP su UDP diretto dopo l’avvio. Il tunnel di avvio ripiega comunque su HTTP/2 se necessario.",
+    'region_carrier_auto_h2_hint':
+        "Preferisce UDP diretto e passa automaticamente a WARP su HTTP/2 quando UDP diretto fallisce.",
+    'region_carrier_h2_relay_hint':
+        "Non invia mai UDP diretto. Trasporta la sessione regionale su un livello WARP HTTP/2 (latenza leggermente superiore, MTU 1280 B).",
+    'region_near_edge_pin': "Accelerazione edge vicino",
+    'region_near_edge_pin_hint':
+        "Ancora l’handshake UDP diretto all’edge Cloudflare più vicino mantenendo il paese di uscita scelto. Ripiega automaticamente se non supportato.",
+    'region_near_edge_h2_note':
+        "Gestito automaticamente dall’ancora del relay HTTP/2.",
+    'region_grease_probes': "Probe GREASE pre-migrazione",
+    'region_grease_probes_hint':
+        "Invia probe QUIC GREASE di negoziazione versione sul socket UDP diretto prima del passaggio (0–16).",
+    'region_cover_title': "File pacchetti di copertura",
+    'region_cover_none': "Nessuno importato",
+    'region_cover_import': "Importa .hex / .bin",
+    'region_cover_remove': "Rimuovi",
+    'region_cover_summary': "{packets} pacchetti · {ms} ms",
+    'region_cover_error':
+        "Impossibile importare il file. Verifica che sia un .hex o .bin valido entro 64 KiB e 5 secondi.",
+    'region_h2_notice':
+        "Il traffico verrà trasportato su un livello WARP HTTP/2 invece che su UDP diretto.",
   },
   'pl': {
     'region_strict': "Sprawdź kraj przed zezwoleniem na ruch WARP",
@@ -1855,6 +2365,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Serwery tymczasowe otwierają WARP w wybranym kraju, potem WARP łączy się bezpośrednio. Jeśli wyjście jest w innym kraju, Usque próbuje następnego serwera i kończy, gdy żaden nie zostanie. Istniejące reguły routingu nadal obowiązują.",
     'region_mode_manual_hint':
         "Zaawansowane: zawsze używa jednego serwera tymczasowego do otwarcia WARP, bez wyboru kraju. Widać tylko lokalizację serwera przy łączeniu; końcowe wyjście WARP może być gdzie indziej.",
+    'region_h2_warp': "Cloudflare WARP przez HTTP/2",
+    'region_network_section': "Sieć z ograniczeniami i optymalizacja",
+    'region_network_hint':
+        "Dostosuj awaryjny transport, przyspieszenie przez najbliższy węzeł oraz opcjonalne rozgrzanie przed migracją.",
+    'region_carrier_title': "Nośnik połączenia",
+    'region_carrier_direct': "Bezpośrednie UDP",
+    'region_carrier_auto_h2': "Automatyczny fallback HTTP/2",
+    'region_carrier_h2_relay': "Przekaźnik HTTP/2",
+    'region_carrier_direct_hint':
+        "Po zestawieniu przenosi WARP na bezpośrednie UDP. Tunel startowy w razie potrzeby nadal korzysta z HTTP/2.",
+    'region_carrier_auto_h2_hint':
+        "Preferuje bezpośrednie UDP i automatycznie przełącza się na WARP przez HTTP/2, gdy bezpośrednie UDP zawiedzie.",
+    'region_carrier_h2_relay_hint':
+        "Nigdy nie wysyła bezpośredniego UDP. Przenosi sesję regionalną przez podkład HTTP/2 WARP (nieco wyższe opóźnienie, MTU 1280 B).",
+    'region_near_edge_pin': "Przyspieszenie przez najbliższy brzeg",
+    'region_near_edge_pin_hint':
+        "Kotwiczy uzgadnianie bezpośredniego UDP w najbliższym węźle Cloudflare przy zachowaniu wybranego kraju wyjścia. Automatycznie wraca do domyślnego trybu przy błędzie.",
+    'region_near_edge_h2_note':
+        "Zarządzane automatycznie przez kotwicę przekaźnika HTTP/2.",
+    'region_grease_probes': "Sondy GREASE przed migracją",
+    'region_grease_probes_hint':
+        "Wysyła sondy negocjacji wersji QUIC GREASE na bezpośrednim gnieździe UDP przed przełączeniem (0–16).",
+    'region_cover_title': "Plik pakietów osłonowych",
+    'region_cover_none': "Nie zaimportowano",
+    'region_cover_import': "Importuj .hex / .bin",
+    'region_cover_remove': "Usuń",
+    'region_cover_summary': "{packets} pak. · {ms} ms",
+    'region_cover_error':
+        "Nie udało się zaimportować pliku. Sprawdź, czy to poprawny plik .hex lub .bin do 64 KiB i 5 sekund.",
+    'region_h2_notice':
+        "Ruch będzie przenoszony przez warstwę HTTP/2 WARP zamiast bezpośredniego UDP.",
   },
   'th': {
     'region_strict': "ตรวจสอบประเทศก่อนอนุญาตการรับส่งข้อมูล WARP",
@@ -1961,6 +2502,36 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'เซิร์ฟเวอร์ชั่วคราวจะเปิด WARP ในประเทศที่เลือก แล้ว WARP จะเชื่อมต่อโดยตรง หากทางออกอยู่ในประเทศอื่น Usque จะลองเซิร์ฟเวอร์ถัดไป และหยุดเมื่อไม่เหลือเซิร์ฟเวอร์ กฎการกำหนดเส้นทางเดิมยังมีผล',
     'region_mode_manual_hint':
         'ขั้นสูง: ใช้เซิร์ฟเวอร์ชั่วคราวเครื่องเดียวเปิด WARP เสมอโดยไม่เลือกประเทศ แสดงเฉพาะตำแหน่งเซิร์ฟเวอร์ขณะเชื่อมต่อ ทางออก WARP สุดท้ายอาจอยู่ที่อื่น',
+    'region_h2_warp': 'Cloudflare WARP ผ่าน HTTP/2',
+    'region_network_section': 'เครือข่ายที่มีข้อจำกัดและการปรับแต่ง',
+    'region_network_hint':
+        'ปรับการสลับพาหะสำรอง การเร่งเส้นทางขอบใกล้เคียง และการอุ่นเครื่องก่อนย้ายสำหรับเครือข่ายที่มีข้อจำกัด',
+    'region_carrier_title': 'พาหะการเชื่อมต่อ',
+    'region_carrier_direct': 'UDP โดยตรง',
+    'region_carrier_auto_h2': 'สลับไป HTTP/2 อัตโนมัติ',
+    'region_carrier_h2_relay': 'รีเลย์ HTTP/2',
+    'region_carrier_direct_hint':
+        'ย้าย WARP ไปใช้ UDP โดยตรงหลังเชื่อมต่อ ทันเนิลเริ่มต้นยังคงสลับไป HTTP/2 ได้เมื่อจำเป็น',
+    'region_carrier_auto_h2_hint':
+        'ใช้ UDP โดยตรงเป็นหลัก และสลับไปยังเส้นทาง WARP ผ่าน HTTP/2 โดยอัตโนมัติเมื่อ UDP โดยตรงล้มเหลว',
+    'region_carrier_h2_relay_hint':
+        'ไม่ส่ง UDP โดยตรงเลย นำส่งเซสชันภูมิภาคผ่านชั้นฐาน WARP HTTP/2 (ความหน่วงสูงขึ้นเล็กน้อย MTU 1280 B)',
+    'region_near_edge_pin': 'เร่งความเร็วผ่านโหนดขอบใกล้เคียง',
+    'region_near_edge_pin_hint':
+        'ตรึงการแฮนด์เช็ก UDP โดยตรงไว้ที่ขอบ Cloudflare ใกล้ที่สุดโดยยังคงประเทศทางออกที่เลือก และย้อนกลับอัตโนมัติหากไม่รองรับ',
+    'region_near_edge_h2_note': 'จัดการอัตโนมัติโดยจุดยึดรีเลย์ HTTP/2',
+    'region_grease_probes': 'แพ็กเก็ตตรวจ GREASE ก่อนย้าย',
+    'region_grease_probes_hint':
+        'ส่งโพรบเจรจารุ่น QUIC GREASE บนซ็อกเก็ต UDP โดยตรงก่อนสลับเส้นทาง (0–16)',
+    'region_cover_title': 'ไฟล์แพ็กเก็ตอำพรางก่อนย้าย',
+    'region_cover_none': 'ยังไม่ได้นำเข้า',
+    'region_cover_import': 'นำเข้า .hex / .bin',
+    'region_cover_remove': 'ลบออก',
+    'region_cover_summary': '{packets} แพ็กเก็ต · {ms} ms',
+    'region_cover_error':
+        'ไม่สามารถนำเข้าไฟล์นี้ได้ โปรดตรวจสอบว่าเป็นไฟล์ .hex หรือ .bin ที่ถูกต้อง ไม่เกิน 64 KiB และ 5 วินาที',
+    'region_h2_notice':
+        'ทราฟฟิกจะถูกส่งผ่านชั้นฐาน WARP HTTP/2 แทนการใช้ UDP โดยตรง',
   },
   'uk': {
     'region_strict': "Дозволяти трафік WARP лише після перевірки країни",
@@ -2069,6 +2640,37 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Тимчасові сервери відкривають WARP у вибраній країні, потім WARP підключається напряму. Якщо вихід в іншій країні, Usque пробує наступний сервер і зупиняється, коли серверів не лишилося. Чинні правила маршрутизації зберігаються.",
     'region_mode_manual_hint':
         "Розширено: завжди використовує один тимчасовий сервер для відкриття WARP, без вибору країни. Показується лише розташування сервера під час підключення; остаточний вихід WARP може бути деінде.",
+    'region_h2_warp': "Cloudflare WARP через HTTP/2",
+    'region_network_section': "Обмежені мережі та оптимізація",
+    'region_network_hint':
+        "Налаштуйте резервний транспорт, прив’язку до найближчого вузла та прогрів перед перемиканням для обмежених мереж.",
+    'region_carrier_title': "Транспорт з’єднання",
+    'region_carrier_direct': "Прямий UDP",
+    'region_carrier_auto_h2': "Автоперехід на HTTP/2",
+    'region_carrier_h2_relay': "Ретрансляція HTTP/2",
+    'region_carrier_direct_hint':
+        "Після встановлення переводить WARP на прямий UDP. Допоміжний тунель за потреби все одно переходить на HTTP/2.",
+    'region_carrier_auto_h2_hint':
+        "Надає перевагу прямому UDP і автоматично переходить на WARP через HTTP/2 у разі збою прямого UDP.",
+    'region_carrier_h2_relay_hint':
+        "Ніколи не надсилає прямий UDP. Переносить регіональну сесію WARP поверх HTTP/2 (трохи вища затримка, MTU 1280 Б).",
+    'region_near_edge_pin': "Прискорення через найближчий вузол",
+    'region_near_edge_pin_hint':
+        "Прив’язує рукостискання прямого UDP до найближчого вузла Cloudflare зі збереженням обраної країни виходу. Автоматично відкочується за потреби.",
+    'region_near_edge_h2_note':
+        "Автоматично керується якорем ретрансляції HTTP/2.",
+    'region_grease_probes': "GREASE-зонди перед міграцією",
+    'region_grease_probes_hint':
+        "Надсилає зонди узгодження версії QUIC GREASE через прямий UDP-сокет перед перемиканням (0–16).",
+    'region_cover_title': "Файл маскувальних пакетів",
+    'region_cover_none': "Не імпортовано",
+    'region_cover_import': "Імпортувати .hex / .bin",
+    'region_cover_remove': "Видалити",
+    'region_cover_summary': "{packets} пак. · {ms} мс",
+    'region_cover_error':
+        "Не вдалося імпортувати файл. Перевірте, що це коректний .hex або .bin до 64 КіБ і 5 секунд.",
+    'region_h2_notice':
+        "Трафік передаватиметься поверх HTTP/2 WARP замість прямого UDP.",
   },
   'vi': {
     'region_strict': "Xác minh quốc gia trước khi cho phép lưu lượng WARP",
@@ -2176,5 +2778,36 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'Máy chủ tạm thời mở WARP ở quốc gia đã chọn, rồi WARP kết nối trực tiếp. Nếu lối ra ở quốc gia khác, Usque thử máy chủ tiếp theo và dừng khi không còn máy chủ nào. Các quy tắc định tuyến hiện có vẫn áp dụng.',
     'region_mode_manual_hint':
         'Nâng cao: luôn dùng một máy chủ tạm thời để mở WARP, không chọn quốc gia. Chỉ hiển thị vị trí máy chủ khi kết nối; lối ra WARP cuối cùng có thể ở nơi khác.',
+    'region_h2_warp': 'Cloudflare WARP qua HTTP/2',
+    'region_network_section': 'Mạng hạn chế & tối ưu kết nối',
+    'region_network_hint':
+        'Tùy chỉnh cơ chế dự phòng truyền tải, định tuyến biên gần nhất và khởi động trước khi chuyển cho mạng bị hạn chế.',
+    'region_carrier_title': 'Kênh truyền tải kết nối',
+    'region_carrier_direct': 'UDP trực tiếp',
+    'region_carrier_auto_h2': 'Tự động dự phòng HTTP/2',
+    'region_carrier_h2_relay': 'Chuyển tiếp HTTP/2',
+    'region_carrier_direct_hint':
+        'Chuyển WARP sang UDP trực tiếp sau khi thiết lập. Đường hầm thiết lập vẫn tự chuyển sang HTTP/2 nếu cần.',
+    'region_carrier_auto_h2_hint':
+        'Ưu tiên UDP trực tiếp và tự động chuyển sang WARP qua HTTP/2 khi UDP trực tiếp thất bại.',
+    'region_carrier_h2_relay_hint':
+        'Không bao giờ gửi UDP trực tiếp. Chuyển phiên WARP khu vực qua lớp nền WARP HTTP/2 (độ trễ cao hơn chút, MTU 1280 B).',
+    'region_near_edge_pin': 'Tăng tốc định tuyến biên gần',
+    'region_near_edge_pin_hint':
+        'Neo bắt tay UDP trực tiếp vào điểm biên Cloudflare gần nhất trong khi giữ nguyên quốc gia lối ra. Tự hoàn nguyên nếu không hỗ trợ.',
+    'region_near_edge_h2_note':
+        'Được quản lý tự động bởi điểm neo chuyển tiếp HTTP/2.',
+    'region_grease_probes': 'Gói thăm dò GREASE trước khi chuyển',
+    'region_grease_probes_hint':
+        'Gửi gói thăm dò thương lượng phiên bản QUIC GREASE trên socket UDP trực tiếp trước khi chuyển (0–16).',
+    'region_cover_title': 'Tệp gói ngụy trang trước khi chuyển',
+    'region_cover_none': 'Chưa nhập tệp',
+    'region_cover_import': 'Nhập .hex / .bin',
+    'region_cover_remove': 'Xóa',
+    'region_cover_summary': '{packets} gói · {ms} ms',
+    'region_cover_error':
+        'Không thể nhập tệp này. Hãy kiểm tra tệp .hex hoặc .bin hợp lệ trong giới hạn 64 KiB và 5 giây.',
+    'region_h2_notice':
+        'Lưu lượng sẽ đi qua lớp nền WARP HTTP/2 thay vì UDP trực tiếp.',
   },
 };

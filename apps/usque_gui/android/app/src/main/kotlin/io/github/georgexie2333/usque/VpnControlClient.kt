@@ -242,6 +242,81 @@ internal class VpnControlClient(
         }
     }
 
+    private class RegionCoverRequest(
+        val command: String,
+        val fileBytes: ByteArray,
+        val result: MethodChannel.Result,
+        var sent: Boolean = false,
+    )
+
+    private val pendingRegionCover = mutableMapOf<Int, RegionCoverRequest>()
+
+    fun requestRegionCover(
+        command: String,
+        fileBytes: ByteArray,
+        result: MethodChannel.Result,
+    ) {
+        if (destroyed || command.length > 8 * 1024 || fileBytes.size > 64 * 1024 ||
+            runCatching { JSONObject(command) }.isFailure
+        ) {
+            result.error("REGION_COVER_INVALID_REQUEST", "Region cover request is invalid.", null)
+            return
+        }
+        val owned = creatingResult(result)
+        val id = allocateRequestId()
+        pendingRegionCover[id] = RegionCoverRequest(command, fileBytes.copyOf(), owned)
+        postDelayed(20_000L, "cover-$id") {
+            pendingRegionCover.remove(id)?.let {
+                it.fileBytes.fill(0)
+                it.result.error("REGION_COVER_TIMEOUT", "Region cover request timed out.", null)
+            }
+        }
+        bind()
+        flushRegionCover()
+    }
+
+    private fun flushRegionCover() {
+        val service = endpoint ?: return
+        pendingRegionCover.toMap().forEach { (id, request) ->
+            if (!request.sent) {
+                request.sent = true
+                markSent(request.result)
+                val sent =
+                    service.send(
+                        UsqueVpnService.MSG_REGION_COVER,
+                        id,
+                        mapOf(
+                            "cover_command" to request.command,
+                            "cover_bytes" to request.fileBytes,
+                        ),
+                    )
+                request.fileBytes.fill(0)
+                if (!sent) {
+                    scheduler.cancel("cover-$id")
+                    pendingRegionCover.remove(id)?.result?.error(
+                        "REGION_COVER_STORAGE_FAILED",
+                        "Region cover storage is unavailable.",
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun deliverRegionCoverReply(
+        id: Int,
+        response: String?,
+    ) {
+        scheduler.cancel("cover-$id")
+        val request = pendingRegionCover.remove(id) ?: return
+        request.fileBytes.fill(0)
+        if (response == null) {
+            request.result.error("REGION_COVER_STORAGE_FAILED", "Region cover storage is unavailable.", null)
+        } else {
+            request.result.success(response)
+        }
+    }
+
     fun requestProtonVpn(
         command: String,
         input: ByteArray,
@@ -305,6 +380,7 @@ internal class VpnControlClient(
         bind()
         flushProton()
         flushFirefoxRegion()
+        flushRegionCover()
     }
 
     private fun flushProton() {
@@ -1121,6 +1197,7 @@ internal class VpnControlClient(
         flushVpnGate()
         flushProton()
         flushFirefoxRegion()
+        flushRegionCover()
         flushLocale()
         flushPerApp()
         scheduleJobRefresh()
@@ -2045,6 +2122,12 @@ internal class VpnControlClient(
             request.result.error("FIREFOX_UNAVAILABLE", "Firefox control was closed.", null)
         }
         pendingFirefoxRegion.clear()
+        pendingRegionCover.forEach { (id, request) ->
+            scheduler.cancel("cover-$id")
+            request.fileBytes.fill(0)
+            request.result.error("REGION_COVER_STORAGE_FAILED", "Region cover control was closed.", null)
+        }
+        pendingRegionCover.clear()
         pendingSettings.forEach { (id, request) ->
             scheduler.cancel("settings-$id")
             request.result.error("NETWORK_SETTINGS_UNCONFIRMED", "The settings result is not confirmed.", null)
@@ -2347,6 +2430,11 @@ internal class VpnControlClient(
 
             UsqueVpnService.MSG_FIREFOX_REGION -> {
                 deliverFirefoxRegionReply(arg1, data.getString("firefox_metadata"))
+                true
+            }
+
+            UsqueVpnService.MSG_REGION_COVER -> {
+                deliverRegionCoverReply(arg1, data.getString("cover_response"))
                 true
             }
 

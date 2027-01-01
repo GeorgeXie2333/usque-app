@@ -3,6 +3,105 @@ import 'package:flutter/foundation.dart';
 import 'chain_exit_models.dart';
 import 'vpngate_models.dart';
 
+/// Carrier path for an admitted WARP exit-region session.
+enum RegionCarrierMode {
+  directUdp('direct_udp', 1),
+  autoH2Fallback('auto_h2_fallback', 2),
+  h2Relay('h2_relay', 3);
+
+  const RegionCarrierMode(this.wireValue, this.protoValue);
+
+  final String wireValue;
+  final int protoValue;
+
+  static RegionCarrierMode fromWire(Object? raw) => switch (raw) {
+    null || '' || 'direct_udp' => RegionCarrierMode.directUdp,
+    'auto_h2_fallback' => RegionCarrierMode.autoH2Fallback,
+    'h2_relay' => RegionCarrierMode.h2Relay,
+    _ => throw const FormatException('Invalid region carrier mode'),
+  };
+
+  static RegionCarrierMode fromProto(int value) => switch (value) {
+    0 || 1 => RegionCarrierMode.directUdp,
+    2 => RegionCarrierMode.autoH2Fallback,
+    3 => RegionCarrierMode.h2Relay,
+    _ => throw const FormatException('Invalid region carrier mode'),
+  };
+}
+
+/// Non-sensitive metadata for an app-scoped cover packet sequence.
+@immutable
+class RegionCoverMetadata {
+  const RegionCoverMetadata({
+    required this.id,
+    required this.displayName,
+    required this.packetCount,
+    required this.totalBytes,
+    required this.durationMs,
+    this.repeat = 1,
+    this.quicProbes = 0,
+  });
+
+  final String id;
+  final String displayName;
+  final int packetCount;
+  final int totalBytes;
+  final int durationMs;
+  final int repeat;
+  final int quicProbes;
+
+  factory RegionCoverMetadata.fromMap(Map<Object?, Object?> map) {
+    final id = map['id'];
+    final displayName = map['display_name'];
+    final packetCount = map['packet_count'];
+    final totalBytes = map['total_bytes'];
+    final durationMs = map['duration_ms'];
+    final repeat = map['repeat'] ?? 1;
+    final quicProbes = map['quic_probes'] ?? 0;
+    if (id is! String ||
+        id.isEmpty ||
+        displayName is! String ||
+        packetCount is! int ||
+        totalBytes is! int ||
+        durationMs is! int ||
+        repeat is! int ||
+        quicProbes is! int) {
+      throw const FormatException('Invalid region cover metadata');
+    }
+    return RegionCoverMetadata(
+      id: id,
+      displayName: displayName,
+      packetCount: packetCount,
+      totalBytes: totalBytes,
+      durationMs: durationMs,
+      repeat: repeat,
+      quicProbes: quicProbes,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is RegionCoverMetadata &&
+      id == other.id &&
+      displayName == other.displayName &&
+      packetCount == other.packetCount &&
+      totalBytes == other.totalBytes &&
+      durationMs == other.durationMs &&
+      repeat == other.repeat &&
+      quicProbes == other.quicProbes;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    displayName,
+    packetCount,
+    totalBytes,
+    durationMs,
+    repeat,
+    quicProbes,
+  );
+}
+
 /// Only settings and references travel over IPC. An automatic country choice
 /// never captures a transient volunteer or copies its credentials.
 @immutable
@@ -14,7 +113,13 @@ class ExitRegionSettings {
     this.custom,
     this.direct = false,
     this.strict = false,
+    this.carrier = RegionCarrierMode.directUdp,
+    this.nearEdgePin = true,
+    this.greaseProbes = 0,
+    this.coverId,
   });
+
+  static const int maxGreaseProbes = 16;
 
   final bool enabled;
 
@@ -24,26 +129,72 @@ class ExitRegionSettings {
   final ChainExitSettings? custom;
   final bool direct;
   final bool strict;
+  final RegionCarrierMode carrier;
+  final bool nearEdgePin;
+  final int greaseProbes;
+  final String? coverId;
 
   bool get automatic => node == null && custom == null;
 
-  ExitRegionSettings withEnabled(bool enabled) => ExitRegionSettings(
-    enabled: enabled,
-    country: country,
-    node: node,
-    custom: custom,
-    direct: direct,
-    strict: strict,
+  bool get hasRestrictedNetworkCustomizations =>
+      carrier != RegionCarrierMode.directUdp ||
+      !nearEdgePin ||
+      greaseProbes > 0 ||
+      coverId != null;
+
+  ExitRegionSettings withEnabled(bool enabled) => copyWith(enabled: enabled);
+
+  ExitRegionSettings copyWith({
+    bool? enabled,
+    String? country,
+    VpnGateSettings? node,
+    bool clearNode = false,
+    ChainExitSettings? custom,
+    bool clearCustom = false,
+    bool? direct,
+    bool? strict,
+    RegionCarrierMode? carrier,
+    bool? nearEdgePin,
+    int? greaseProbes,
+    String? coverId,
+    bool clearCoverId = false,
+  }) => ExitRegionSettings(
+    enabled: enabled ?? this.enabled,
+    country: country ?? this.country,
+    node: clearNode ? null : (node ?? this.node),
+    custom: clearCustom ? null : (custom ?? this.custom),
+    direct: direct ?? this.direct,
+    strict: strict ?? this.strict,
+    carrier: carrier ?? this.carrier,
+    nearEdgePin: nearEdgePin ?? this.nearEdgePin,
+    greaseProbes: greaseProbes ?? this.greaseProbes,
+    coverId: clearCoverId ? null : (coverId ?? this.coverId),
+  );
+
+  static final _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
   );
 
   factory ExitRegionSettings.fromMap(Map<Object?, Object?> map) {
     final country = map.containsKey('country') ? map['country'] : '';
     final node = map['node'];
     final custom = map['custom'];
+    final nearEdgePin = map.containsKey('near_edge_pin')
+        ? map['near_edge_pin']
+        : true;
+    final greaseProbes = map.containsKey('grease_probes')
+        ? map['grease_probes']
+        : 0;
+    final rawCoverId = map['cover_id'];
     if ((map.containsKey('strict') && map['strict'] is! bool) ||
         map['strict'] == true && (node != null || custom != null) ||
         (map.containsKey('enabled') && map['enabled'] is! bool) ||
         (map.containsKey('direct') && map['direct'] is! bool) ||
+        nearEdgePin is! bool ||
+        greaseProbes is! int ||
+        greaseProbes < 0 ||
+        greaseProbes > maxGreaseProbes ||
+        (rawCoverId != null && rawCoverId is! String) ||
         country is! String ||
         (node == null && custom == null
             ? !RegExp(r'^[A-Z]{2}$').hasMatch(country)
@@ -53,6 +204,15 @@ class ExitRegionSettings {
         node != null && custom != null ||
         map['direct'] == true && custom == null) {
       throw const FormatException('Invalid WARP exit region');
+    }
+    final carrier = RegionCarrierMode.fromWire(map['carrier']);
+    final coverId = rawCoverId is String && rawCoverId.isNotEmpty
+        ? rawCoverId
+        : null;
+    if (coverId != null &&
+        (!_uuidPattern.hasMatch(coverId) ||
+            coverId == '00000000-0000-0000-0000-000000000000')) {
+      throw const FormatException('Invalid cover identifier');
     }
     final selection = node is Map
         ? VpnGateSettings.fromMap(node).copyWith(enabled: true)
@@ -77,6 +237,10 @@ class ExitRegionSettings {
       custom: profile,
       direct: map['direct'] == true,
       strict: map['strict'] == true,
+      carrier: carrier,
+      nearEdgePin: nearEdgePin,
+      greaseProbes: greaseProbes,
+      coverId: coverId,
     );
   }
 
@@ -98,6 +262,10 @@ class ExitRegionSettings {
     if (custom != null) 'custom': custom!.toMap(),
     'direct': direct,
     if (strict) 'strict': true,
+    if (carrier != RegionCarrierMode.directUdp) 'carrier': carrier.wireValue,
+    if (!nearEdgePin) 'near_edge_pin': false,
+    if (greaseProbes > 0) 'grease_probes': greaseProbes,
+    if (coverId != null) 'cover_id': coverId,
   };
 
   @override
@@ -108,11 +276,25 @@ class ExitRegionSettings {
       node == other.node &&
       custom == other.custom &&
       direct == other.direct &&
-      strict == other.strict;
+      strict == other.strict &&
+      carrier == other.carrier &&
+      nearEdgePin == other.nearEdgePin &&
+      greaseProbes == other.greaseProbes &&
+      coverId == other.coverId;
 
   @override
-  int get hashCode =>
-      Object.hash(enabled, country, node, custom, direct, strict);
+  int get hashCode => Object.hash(
+    enabled,
+    country,
+    node,
+    custom,
+    direct,
+    strict,
+    carrier,
+    nearEdgePin,
+    greaseProbes,
+    coverId,
+  );
 }
 
 /// WARP exit region progress reported by the engine for one connection.
@@ -136,6 +318,7 @@ class RegionStatus {
     this.sources = const <String>[],
     this.verifiedCountry = '',
     this.source = '',
+    this.viaH2Relay = false,
   });
 
   /// A round is choosing and verifying a helper.
@@ -163,6 +346,9 @@ class RegionStatus {
 
   /// The kind of source whose helper was admitted.
   final String source;
+
+  /// True when the admitted regional carrier runs over an owned HTTP/2 underlay.
+  final bool viaH2Relay;
 
   /// Only an observation from the applied mode and target describes this exit.
   /// A manual helper never pins a country. A Smart request is not a result.
@@ -212,6 +398,7 @@ class RegionStatus {
     final stage = value['stage'] ?? '';
     final dnsFailed = value['dns_failed'] ?? false;
     final systemDns = value['system_dns'] ?? '';
+    final viaH2Relay = value['via_h2_relay'] ?? false;
     if (stage is! String ||
         !const {
           '',
@@ -225,6 +412,7 @@ class RegionStatus {
           'verified',
         }.contains(stage) ||
         dnsFailed is! bool ||
+        viaH2Relay is! bool ||
         systemDns is! String ||
         !const {'', 'ok', 'failed'}.contains(systemDns) ||
         searching is! bool ||
@@ -283,6 +471,7 @@ class RegionStatus {
       sources: List.unmodifiable(sources.cast<String>()),
       verifiedCountry: verified as String? ?? '',
       source: source,
+      viaH2Relay: viaH2Relay,
     );
   }
 
@@ -301,6 +490,7 @@ class RegionStatus {
     'sources': sources,
     'verified_country': verifiedCountry,
     'source': source,
+    if (viaH2Relay) 'via_h2_relay': true,
   };
 
   @override
@@ -319,7 +509,8 @@ class RegionStatus {
       deadline == other.deadline &&
       listEquals(sources, other.sources) &&
       verifiedCountry == other.verifiedCountry &&
-      source == other.source;
+      source == other.source &&
+      viaH2Relay == other.viaH2Relay;
 
   @override
   int get hashCode => Object.hash(
@@ -337,5 +528,6 @@ class RegionStatus {
     Object.hashAll(sources),
     verifiedCountry,
     source,
+    viaH2Relay,
   );
 }

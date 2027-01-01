@@ -491,6 +491,19 @@ internal class AndroidEngineMethodHandler(
                 }
             }
 
+            "regionCover" -> {
+                val fileBytes = call.argument<ByteArray>("file_bytes") ?: ByteArray(0)
+                try {
+                    val command = call.argument<String>("command_json") ?: ""
+                    require(command.length <= 8 * 1024 && fileBytes.size <= 64 * 1024)
+                    controlClient.requestRegionCover(command, fileBytes, result)
+                } catch (_: Exception) {
+                    result.error("REGION_COVER_INVALID_REQUEST", "Invalid region cover request.", null)
+                } finally {
+                    fileBytes.fill(0)
+                }
+            }
+
             "chainProfile" -> {
                 val request =
                     JSONObject()
