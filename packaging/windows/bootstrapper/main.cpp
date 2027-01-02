@@ -20,6 +20,7 @@
 #include "paint.h"
 #include "setup_l10n.h"
 #include "state.h"
+#include "validation_log.h"
 
 #include <algorithm>
 #include <array>
@@ -257,10 +258,13 @@ class Application final : public CBootstrapperApplicationBase {
     return result;
   }
 
-  STDMETHODIMP OnError(BOOTSTRAPPER_ERROR_TYPE, LPCWSTR, DWORD code, LPCWSTR,
-                       DWORD, DWORD, LPCWSTR*, int recommendation, int* result) override {
+  STDMETHODIMP OnError(BOOTSTRAPPER_ERROR_TYPE type, LPCWSTR package, DWORD code, LPCWSTR,
+                       DWORD, DWORD count, LPCWSTR* data, int recommendation, int* result) override {
     // Do not surface raw MSI records: they can contain user paths or values.
-    Post({EventType::status, HRESULT_FROM_WIN32(code), 0, "failed_description"});
+    const unsigned validation = type == BOOTSTRAPPER_ERROR_TYPE_WINDOWS_INSTALLER && package &&
+      step_context_.load() != StepContext::uninstall && !IsRollingBack() ?
+      ValidationError(package, code, count, data) : 0;
+    Post({EventType::status, HRESULT_FROM_WIN32(code), validation, "failed_description"});
     *result = CanReturnCancellation(cancel_stage_, native_cancel_enabled_, CheckCanceled()) ? IDCANCEL : recommendation;
     if (*result == IDCANCEL && !CallbackCancellationAllowed()) *result = IDNOACTION;
     return S_OK;
@@ -1055,7 +1059,7 @@ class Application final : public CBootstrapperApplicationBase {
         }
       }
     } else if (page_ == Page::failed || page_ == Page::cancelled) {
-      const auto hint = L(FailureHintKey(static_cast<unsigned>(result_)));
+      const auto hint = L(FailureHintKey(static_cast<unsigned>(result_), validation_));
       const auto summary = page_ == Page::cancelled ? L("cancelled_description") :
         failure_key_ == "failed_description" ? hint : L(failure_key_) + L"\r\n" + hint;
       SetWindowTextW(C(subtitle), summary.c_str());
@@ -1233,8 +1237,13 @@ class Application final : public CBootstrapperApplicationBase {
     swprintf_s(code, L"%lu (0x%08lX)", static_cast<unsigned long>(NativeErrorCode(static_cast<unsigned>(result_))),
       static_cast<unsigned long>(result_));
     const auto hint = L(IsUserCancellation(static_cast<unsigned>(result_)) ? "cancelled_description" :
-      FailureHintKey(static_cast<unsigned>(result_)));
-    SetWindowTextW(C(details), (hint + L"\r\n\r\n" + L("uninstall_error_code") + L": " + code).c_str());
+      FailureHintKey(static_cast<unsigned>(result_), validation_));
+    auto message = hint + L"\r\n\r\n" + L("uninstall_error_code") + L": " + code;
+    if (validation_.msi) {
+      const auto extra = ValidationDetails(validation_);
+      message += L"\r\nValidateAgentStartup\r\n" + std::wstring(extra.begin(), extra.end());
+    }
+    SetWindowTextW(C(details), message.c_str());
     ApplyDocumentColors();
   }
 
@@ -1252,6 +1261,7 @@ class Application final : public CBootstrapperApplicationBase {
     cancel_requested_ = false; bar_ = {}; bar_motion_ = {}; preview_tick_ = 0; scroll_ = 0;
     last_cache_percent_ = MAXDWORD; last_execute_percent_ = MAXDWORD;
     cancel_stage_ = CancelStage::running; native_cancel_enabled_ = true; detail_stage_ = "planning";
+    validation_ = {};
     step_context_ = action == BOOTSTRAPPER_ACTION_UNINSTALL ? StepContext::uninstall :
       mode_ == Mode::upgrade ? StepContext::upgrade : StepContext::install;
     EnterCriticalSection(&m_csCanceled); m_fCanceled = FALSE; LeaveCriticalSection(&m_csCanceled);
@@ -1318,6 +1328,8 @@ class Application final : public CBootstrapperApplicationBase {
   void Completed(const Event& event) {
     result_ = event.result;
     finish_.reboot = event.number != BOOTSTRAPPER_APPLY_RESTART_NONE;
+    if (SUCCEEDED(event.result) || IsUserCancellation(static_cast<unsigned>(event.result))) validation_ = {};
+    else if (validation_.msi == 1722) validation_.agent = validation_log_.ReadExit();
     if (FAILED(event.result)) { Fail(event.result); return; }
     if (!Interactive()) { Quit(finish_.reboot ? ERROR_SUCCESS_REBOOT_REQUIRED : ERROR_SUCCESS); return; }
     page_ = Page::complete; bar_.Complete(); cancel_requested_ = false;
@@ -1418,6 +1430,8 @@ class Application final : public CBootstrapperApplicationBase {
       case EventType::planned:
         if (FAILED(event.result)) Fail(event.result);
         else { status_key_ = action_ == BOOTSTRAPPER_ACTION_UNINSTALL ? "uninstall_preparing" : "planning";
+          if (action_ == BOOTSTRAPPER_ACTION_INSTALL && Interactive())
+            validation_log_.Begin(Variable(L"WixBundleLog_UsqueMsi"));
           Render(); const HRESULT result = m_pEngine->Apply(window_.load()); if (FAILED(result)) Fail(result); }
         break;
       case EventType::applied: Completed(event); break;
@@ -1427,6 +1441,9 @@ class Application final : public CBootstrapperApplicationBase {
         else bar_.Execute(event.number);
         ApplyBar(); break;
       case EventType::status:
+        // Keep the original action failure separate from rollback progress
+        // and the final 1603 returned by Apply.
+        if (event.number && !validation_.msi) validation_.msi = event.number;
         if (!cancel_requested_) status_key_ = event.key;
         if (event.key == "rolling_back") { bar_.Halt(); ApplyBar(); }
         if (event.key != "failed_description") detail_stage_ = event.key;
@@ -1528,7 +1545,8 @@ class Application final : public CBootstrapperApplicationBase {
     if (id == save_details) {
       if (preview_) { Text(save_details, "done"); return; }
       const std::wstring phase(detail_stage_.begin(), detail_stage_.end());
-      const HRESULT saved = SaveDetails(window_.load(), SanitizedDetails(target_version_, phase, static_cast<unsigned>(result_)));
+      const HRESULT saved = SaveDetails(window_.load(),
+        SanitizedDetails(target_version_, phase, static_cast<unsigned>(result_), validation_));
       if (SUCCEEDED(saved)) Text(save_details, "done");
       else if (saved != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
         wchar_t code[32]{}; swprintf_s(code, L"0x%08lX", static_cast<unsigned long>(saved));
@@ -1580,6 +1598,7 @@ class Application final : public CBootstrapperApplicationBase {
         EnterCriticalSection(&m_csCanceled); m_fCanceled = FALSE; LeaveCriticalSection(&m_csCanceled);
         cancel_stage_ = CancelStage::before_start;
         native_cancel_enabled_ = true;
+        validation_ = {}; detail_stage_ = "detecting";
         page_ = Page::detecting; status_key_ = "detecting"; Render();
         const HRESULT hr = m_pEngine->Detect(window_.load()); if (FAILED(hr)) Fail(hr);
       }
@@ -2055,6 +2074,8 @@ class Application final : public CBootstrapperApplicationBase {
   std::wstring culture_, folder_, installed_folder_, current_version_, target_version_;
   std::string status_key_ = "detecting", failure_key_ = "failed_description";
   std::string detail_stage_ = "detecting";
+  ValidationFailure validation_;
+  ValidationLog validation_log_;
   HRESULT result_ = S_OK;
   SetupProgress bar_;
   paint::Mark mark_ = paint::Mark::none;

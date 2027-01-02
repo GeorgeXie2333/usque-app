@@ -102,6 +102,38 @@ outer window never substitutes successful progress for a successful final
 transaction result. A same-version package with a different ProductCode still
 uses the existing major-replacement policy, not MSI repair.
 
+### Agent installation check
+
+The deferred MSI action `ValidateAgentStartup` runs the installed Agent with
+`--validate-only` as LocalSystem. A temporary sharing or lock violation on
+Wintun, or a busy or access-denied first pipe instance, triggers up to five
+retries after 50, 100, 200, 400 and 800 ms. Each attempt repeats the full
+affected check. A persistent failure still rolls back the transaction. The
+check never deletes a journal, takes over a pipe or starts a tunnel.
+
+For this action the EXE keeps MSI error 1721 (could not run) or 1722 (failed)
+separate from the final transaction result. For 1722 it looks for the Agent
+exit code in at most the last MiB of new data in the current local Burn MSI
+log. This optional hint has no effect on rollback or the process result.
+If the log is unavailable or the exit code is unrecognized, the details
+still identify the action and MSI error. No raw log text is exported.
+
+| Agent exit (decimal) | Failed check |
+| --- | --- |
+| 41 | Initialization or path resolution |
+| 42 | Recovery directory or file security |
+| 43 / 44 / 45 | Wintun path or read / pinned hash / DLL load or exports |
+| 46 | Recovery journal read or validation |
+| 47 | Engine path or signer policy |
+| 48 | Secure named pipe creation |
+
+Details can also identify a Windows loader failure or illegal instruction
+before the Agent can report its own result. For older builds, only share
+the number from `CustomAction ValidateAgentStartup returned actual error code`
+in the verbose MSI log. Exit 1 on those builds does not identify a substep.
+
+### Setup completion
+
 Burn also finalizes registration after an ordinary installation. The window
 keeps installation wording when retaining those records, shows cleanup wording
 when removing records, and preserves rollback wording after rollback starts.

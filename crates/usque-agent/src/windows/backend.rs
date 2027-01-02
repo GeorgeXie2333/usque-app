@@ -62,9 +62,8 @@ struct WindowsResources {
 impl WindowsBackend {
     /// Loads and hash-verifies the pinned Wintun DLL without creating an
     /// adapter or changing host networking.
-    pub fn open(wintun_path: &Path) -> Result<Self, BackendError> {
-        let library =
-            WintunLibrary::load(wintun_path).map_err(|error| backend_error(error.to_string()))?;
+    pub fn open(wintun_path: &Path) -> Result<Self, wintun::WintunError> {
+        let library = WintunLibrary::load(wintun_path)?;
         Ok(Self {
             inner: Arc::new(BackendInner {
                 removal: Mutex::new(None),

@@ -498,6 +498,7 @@ not replace a valid cached ruleset.
 | Problem | What to do |
 | --- | --- |
 | Windows shows an unknown publisher | Check the official file hash and certificate SHA-256. The fixed self-signed certificate is expected before v1.0; do not add it to a trust store. |
+| Windows setup rolls back with 1603 or 0x80070643 | Choose **View details** and **Save details…**. For `ValidateAgentStartup`, include the MSI error and any `agent_check` and `agent_exit` fields when reporting the failure. Keep the recovery journal. Do not post the raw MSI log or command line. |
 | A Usque adapter remains after disconnect | It is retained for reuse. Fully exit the app to start removal. |
 | A connection reports recovery or adapter-removal failure | Keep the recovery journal. Report the error with sanitized diagnostics; do not remove services or network objects manually. |
 | Android apps cannot connect with per-app filtering | Check the mode, the selected apps and system blocking settings. Apps outside the VPN are blocked when Block connections without VPN is on. |

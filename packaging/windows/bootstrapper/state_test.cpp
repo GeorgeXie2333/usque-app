@@ -2,6 +2,7 @@
 #include "options_result.h"
 #include "paint.h"
 #include "process_output.h"
+#include "validation_log.h"
 
 #include <cstdio>
 
@@ -190,6 +191,60 @@ int main(int argc, char** argv) {
   const auto sanitized = SanitizedDetails(L"C:\\Users\\Alice\\secret", L"token\r\nvalue", 0x80070643U);
   check(sanitized.find("Alice") == std::string::npos && sanitized.find("token") == std::string::npos &&
         sanitized.find("result=0x80070643") != std::string::npos, "saved details reject paths and untrusted text");
+  {
+    const wchar_t* record[] = {L"1722", L"ValidateAgentStartup", L"C:\\Users\\Alice", L"--signer-sha256 secret"};
+    const auto msi = ValidationError(L"UsqueMsi", 1722, 4, record);
+    check(msi == 1722 && ValidationError(L"UsqueMsi", 1721, 2, record) == 1721, "MSI field 2 identifies preflight");
+    check(!ValidationError(L"Other", 1722, 4, record) && !ValidationError(L"UsqueMsi", 1603, 4, record) &&
+          !ValidationError(L"UsqueMsi", 1722, 1, record) && !ValidationError(L"UsqueMsi", 1722, 4, nullptr),
+          "unrelated or incomplete errors never identify preflight");
+    record[1] = L"RecoverAgentState";
+    check(!ValidationError(L"UsqueMsi", 1722, 4, record), "other actions are not validation failures");
+    constexpr unsigned rollback = 0x80070643U;
+    const std::string marker = "CustomAction ValidateAgentStartup returned actual error code ";
+    const auto line = marker + "44 (note this may not be 100% accurate)\r\n";
+    const auto saved = SanitizedDetails(L"0.4.1", L"rolling_back", rollback, {msi, ValidationExit(line)});
+    check(saved == "product=Usque\r\nversion=0.4.1\r\nstage=ValidateAgentStartup\r\nresult=0x80070643\r\n"
+                   "msi_error=1722\r\nagent_check=wintun_hash\r\nagent_exit=0x0000002C\r\n",
+          "rollback preserves only the exact action, MSI code, known reason, exit code and final HRESULT");
+    check(FailureHintKey(rollback, {msi, 44}) == "error_agent_wintun" &&
+          FailureHintKey(rollback, {msi, 46}) == "error_agent_journal" &&
+          FailureHintKey(rollback, {msi, 0}) == "error_agent_validation" &&
+          FailureHintKey(rollback) == "error_generic_hint", "missing log and fresh attempts have safe fallbacks");
+    check(SanitizedDetails(L"1", L"planning", 1602, {msi, 48}).find("agent_") == std::string::npos,
+          "cancellation remains cancellation");
+    std::string wide;
+    for (const char ch : line) { wide += ch; wide += '\0'; }
+    check(ValidationExit("unrelated\r\n" + line) == 44 && ValidationExit(wide) == 44 &&
+          ValidationExit(marker + "-1073741795\r\n") == 0xC000001DU &&
+          ValidationExit(marker + "3221225781\r\n") == 0xC0000135U,
+          "ANSI, UTF-16LE and signed or unsigned exception codes");
+    check(!ValidationExit("property = " + line) && !ValidationExit(marker + "44secret") &&
+          !ValidationExit(marker + "4294967340") && !ValidationExit(marker + "-4294967252") &&
+          !ValidationExit(marker + "1") && !ValidationExit(line + marker + "0") &&
+          !ValidationExit("CustomAction Another returned actual error code 44\r\n"), "reject malformed and stale results");
+
+    wchar_t temp[MAX_PATH + 1]{};
+    GetTempPathW(MAX_PATH + 1, temp);
+    const auto path = std::wstring(temp) + L"usque-test-" + std::to_wstring(GetCurrentProcessId()) + L"_UsqueMsi.log";
+    ValidationLog log;
+    log.Begin(path);
+    HANDLE fixture = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+      nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    check(fixture != INVALID_HANDLE_VALUE, "create synthetic MSI log");
+    if (fixture != INVALID_HANDLE_VALUE) {
+      DWORD written = 0;
+      WriteFile(fixture, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+      check(log.ReadExit() == 44, "read current attempt");
+      log.Begin(path);
+      check(log.ReadExit() == 0, "retry does not reuse a prior failure");
+      const auto appended = marker + "48\r\n";
+      WriteFile(fixture, appended.data(), static_cast<DWORD>(appended.size()), &written, nullptr);
+      check(log.ReadExit() == 48, "read appended attempt only");
+      CloseHandle(fixture);
+      check(!log.ReadExit(), "unavailable log does not invent a reason");
+    }
+  }
   check(ValidInstallFolder(L"C:\\Program Files\\Usque"), "valid folder");
   check(ValidInstallFolder(L"C:\\Usque\\"), "existing trailing separator behavior is retained");
   for (auto path : {L"C:\\", L"relative", L"\\\\server\\share", L"C:\\Usque:stream",

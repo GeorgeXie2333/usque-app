@@ -35,7 +35,54 @@ constexpr bool IsUserCancellation(unsigned result) {
   return code == 1602U || code == 1223U;
 }
 
-constexpr std::string_view FailureHintKey(unsigned result) {
+// WiX 5 passes MSI field 2 as data[1]. Never retain fields 3 and 4
+// (the installed path and the command, including the signer fingerprint).
+inline unsigned ValidationError(std::wstring_view package, unsigned code,
+                                unsigned count, const wchar_t* const* data) {
+  return package == L"UsqueMsi" && (code == 1721 || code == 1722) &&
+    count >= 2 && data && data[1] && std::wstring_view(data[1]) == L"ValidateAgentStartup" ? code : 0;
+}
+
+struct ValidationFailure {
+  unsigned msi = 0;
+  unsigned agent = 0;
+
+  // Keep in sync with crates/usque-agent/src/windows_main/validation.rs.
+  constexpr std::string_view Reason() const {
+    switch (agent) {
+      case 41: return "initialization";
+      case 42: return "state_security";
+      case 43: return "wintun_read";
+      case 44: return "wintun_hash";
+      case 45: return "wintun_load";
+      case 46: return "recovery_journal";
+      case 47: return "caller_policy";
+      case 48: return "pipe_creation";
+      case 0xC000001DU: return "illegal_instruction";
+      case 0xC0000135U: return "dll_not_found";
+      case 0xC0000139U: return "entry_point_not_found";
+      case 0xC0000142U: return "dll_initialization_failed";
+      default: return {};
+    }
+  }
+};
+
+constexpr std::string_view FailureHintKey(unsigned result, ValidationFailure failure = {}) {
+  if (failure.msi && !IsUserCancellation(result)) {
+    switch (failure.agent) {
+      case 42: return "error_agent_state";
+      case 43: case 44: case 45: return "error_agent_wintun";
+      case 46: return "error_agent_journal";
+      case 47: return "error_agent_policy";
+      case 48: return "error_agent_pipe";
+#if defined(_M_X64)
+      // Only the x64 package has an x86-64-v2 CPU requirement.
+      case 0xC000001DU: return "error_agent_cpu";
+#endif
+      case 0xC0000135U: case 0xC0000139U: case 0xC0000142U: return "error_agent_dll";
+      default: return "error_agent_validation";
+    }
+  }
   switch (NativeErrorCode(result)) {
     case 5: case 740: case 1314: return "error_permission_hint";
     case 32: case 33: case 1618: return "error_busy_hint";
@@ -123,12 +170,27 @@ inline std::string DiagnosticToken(std::wstring_view value) {
   return result;
 }
 
-inline std::string SanitizedDetails(std::wstring_view version, std::wstring_view stage, unsigned result) {
+inline std::string HexCode(unsigned result) {
   constexpr char digits[] = "0123456789ABCDEF";
   std::string hex(8, '0');
   for (int index = 7; index >= 0; --index) { hex[static_cast<size_t>(index)] = digits[result & 15]; result >>= 4; }
-  return "product=Usque\r\nversion=" + DiagnosticToken(version) + "\r\nstage=" + DiagnosticToken(stage) +
-    "\r\nresult=0x" + hex + "\r\n";
+  return "0x" + hex;
+}
+
+inline std::string ValidationDetails(ValidationFailure failure) {
+  if (!failure.msi) return {};
+  auto text = "msi_error=" + std::to_string(failure.msi) + "\r\n";
+  if (!failure.Reason().empty())
+    text += "agent_check=" + std::string(failure.Reason()) + "\r\nagent_exit=" + HexCode(failure.agent) + "\r\n";
+  return text;
+}
+
+inline std::string SanitizedDetails(std::wstring_view version, std::wstring_view stage, unsigned result,
+                                    ValidationFailure failure = {}) {
+  if (IsUserCancellation(result)) failure = {};
+  return "product=Usque\r\nversion=" + DiagnosticToken(version) + "\r\nstage=" +
+    (failure.msi ? "ValidateAgentStartup" : DiagnosticToken(stage)) +
+    "\r\nresult=" + HexCode(result) + "\r\n" + ValidationDetails(failure);
 }
 
 struct Detection {

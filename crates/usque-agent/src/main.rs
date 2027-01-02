@@ -120,6 +120,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(windows)]
 mod windows_main {
+    mod validation;
+
     use std::{
         ffi::c_void,
         future::Future,
@@ -293,7 +295,7 @@ mod windows_main {
         shutdown: Option<watch::Sender<Option<ShutdownReason>>>,
     }
 
-    pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+    pub fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         tracing_subscriber::fmt()
             .with_env_filter(
                 EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -302,7 +304,17 @@ mod windows_main {
             .json()
             .init();
 
-        let arguments = normalize_arguments(Arguments::parse())?;
+        let arguments = Arguments::parse();
+        let validating = arguments.validate_only && !arguments.service;
+        match start(arguments) {
+            Ok(()) => Ok(std::process::ExitCode::SUCCESS),
+            Err(error) if validating => Ok(validation::report_failure(error.as_ref())),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn start(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
+        let arguments = normalize_arguments(arguments)?;
         if arguments.service {
             SERVICE_ARGUMENTS
                 .set(arguments)
@@ -404,7 +416,12 @@ mod windows_main {
         if let Some(directory) = journal_path.parent() {
             usque_agent::panic_record::install(directory.to_path_buf());
         }
-        let backend = Arc::new(WindowsBackend::open(wintun_path)?);
+        let backend = Arc::new(if arguments.validate_only {
+            validation::retry_busy(|| WindowsBackend::open(wintun_path), validation::dll_busy)
+                .await?
+        } else {
+            WindowsBackend::open(wintun_path)?
+        });
         let capabilities = backend.capabilities();
         // Unknown/corrupt journal state never authorizes opening egress. An
         // interrupted replacement may still rely solely on the source policy.
@@ -430,7 +447,8 @@ mod windows_main {
         )?);
         let state = coordinator.state().await;
         if arguments.validate_only {
-            validate_pipe_creation(&pipe_name)?;
+            validation::retry_busy(|| validate_pipe_creation(&pipe_name), validation::pipe_busy)
+                .await?;
             info!(
                 phase = ?state.phase,
                 %pipe_name,
@@ -951,6 +969,6 @@ mod windows_main {
 }
 
 #[cfg(windows)]
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     windows_main::main()
 }
